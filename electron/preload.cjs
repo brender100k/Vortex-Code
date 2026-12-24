@@ -12,6 +12,13 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
   sendBrowserCommand: (payload) => ipcRenderer.invoke('vortex:browser-command', payload),
   setFloatingPanel: (enabled) => ipcRenderer.invoke('vortex:set-floating', enabled),
   setBackgroundMode: (enabled) => ipcRenderer.invoke('vortex:set-background', enabled),
+  setAuthState: (signedIn) => ipcRenderer.invoke('vortex:set-auth-state', signedIn),
+  syncFloatingState: (state) => ipcRenderer.send('vortex:floating-state', state),
+  onFloatingState: (callback) => {
+    const handler = (_evt, state) => callback(state);
+    ipcRenderer.on('vortex:floating-state', handler);
+    return () => ipcRenderer.removeListener('vortex:floating-state', handler);
+  },
   getExtensionStatus: () => ipcRenderer.invoke('vortex:extension-status'),
   applyWindowsCursor: (curBase64, cursorId) =>
     ipcRenderer.invoke('vortex:apply-windows-cursor', curBase64, cursorId),

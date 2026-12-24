@@ -4,9 +4,8 @@ Assistente de IA desktop para Windows com modo ligação por voz (esfera vermelh
 
 ## Build automático para Windows (`.exe`)
 
-Ao publicar este repositório no GitHub (branch `main` ou `master`), o workflow **`.github/workflows/build-windows.yml`** roda automaticamente em `windows-latest` e compila:
-- Instalador Windows NSIS (`Vortex-Code-Setup.exe`)
-- Executável portátil (`Vortex-Code-Portable.exe`)
+Ao publicar este repositório no GitHub (branch `main` ou `master`), o workflow **`.github/workflows/build-windows.yml`** roda automaticamente em `windows-latest` e compila um único executável pronto:
+- Instalador Windows (`Vortex-Code-1.0.0-x64.exe`)
 
 Para baixar o executável pronto:
 1. Abra o repositório no GitHub.

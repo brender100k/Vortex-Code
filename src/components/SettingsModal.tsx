@@ -254,7 +254,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center gap-2">
               <Check className="h-4 w-4 text-[#4ADE80]" />
               <span className="font-mono text-xs text-[#D0D5DD]">{saved.maskedKey}</span>
-              <span className="text-xs text-[#4ADE80]">· chave real verificada</span>
+              <span className="text-xs text-[#4ADE80]">· salva na sua conta Firebase</span>
             </div>
             <button
               type="button"

@@ -29,6 +29,8 @@ let httpServer = null;
 let localServerUrl = '';
 let isQuitting = false;
 let runInBackground = true;
+let isUserAuthenticated = false;
+let floatingState = { hasVision: true, liveScreenActive: false };
 const extensionClients = new Set();
 
 const MIME_TYPES = {
@@ -54,7 +56,7 @@ Regras obrigatórias:
 1. Chame o usuário EXCLUSIVAMENTE de "senhor".
 2. Responda em português brasileiro claro, bem estruturado, objetivo e elegante.
 3. Organize sempre suas respostas no chat com títulos curtos (## ou ###), parágrafos breves, listas com marcadores (-) ou numeradas (1.) e negrito nos pontos principais. Evite emojis.
-4. Ao enviar código, use sempre crases triplas com o nome da linguagem (\`\`\`powershell, \`\`\`typescript, \`\`\`python, \`\`\`html, etc.).
+4. Ao enviar código, use sempre crases triplas com o nome da linguagem (\`\`\`powershell, \`\`\`typescript, \`\`\`python, \`\`\`html, etc.). Quando o senhor pedir código grande ou completo (mesmo milhares de linhas), entregue o código 100% completo sem cortar, sem omitir trechos e sem escrever "resto do código aqui". Não há limite de quantidade de blocos de código nem de linhas.
 5. Quando o senhor pedir QUALQUER ação no PC ou navegador (abrir/fechar aplicativo, abrir site, tocar música no Spotify dentro do app ou web, tocar vídeo no YouTube, desligar/reiniciar/suspender o PC, executar PowerShell, ver a tela ou controlar abas no Opera GX/Chrome/Edge), inclua EXATAMENTE UM bloco no final da resposta:
 <vortex_action>{"type":"TIPO","title":"TITULO CURTO","payload":"COMANDO_OU_ALVO","description":"EXPLICACAO"}</vortex_action>
 
@@ -401,7 +403,7 @@ async function handleChatStream(body, res) {
     const effectiveImageMime = fileAttachment?.kind === 'image' ? fileAttachment.mimeType || 'image/png' : 'image/png';
     const textFileBlock =
       fileAttachment?.kind === 'text' && fileAttachment.textContent
-        ? `\n\n[Arquivo anexado: ${fileAttachment.name || 'arquivo.txt'}]\n\`\`\`\n${String(fileAttachment.textContent).slice(0, 18000)}\n\`\`\``
+        ? `\n\n[Arquivo anexado: ${fileAttachment.name || 'arquivo.txt'}]\n\`\`\`\n${String(fileAttachment.textContent).slice(0, 500000)}\n\`\`\``
         : '';
 
     let rawOutput = '';
@@ -424,6 +426,12 @@ async function handleChatStream(body, res) {
         }
         return { role: m.role === 'assistant' ? 'model' : 'user', parts };
       });
+      const lastText = String(messages[messages.length - 1]?.content || '').toLowerCase();
+      const wantSearch =
+        !voiceMode &&
+        /(pesquis|busca|procur|internet|google|not[íi]cia|hoje|agora|atual|recente|últim|preco|preço|cota[çc]|d[óo]lar|bitcoin|clima|tempo|previs[ãa]o|quem ganhou|placar|jogo|resultado|lan[çc]amento|2025|2026)/i.test(
+          lastText
+        );
       const r = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
         {
@@ -432,7 +440,7 @@ async function handleChatStream(body, res) {
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemInstruction }] },
             contents,
-            tools: voiceMode ? undefined : [{ googleSearch: {} }],
+            ...(wantSearch ? { tools: [{ googleSearch: {} }] } : {}),
           }),
         }
       );
@@ -476,7 +484,7 @@ async function handleChatStream(body, res) {
       const r = await fetch(endpoints[provider], {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model, messages: formatted, max_tokens: voiceMode ? 180 : 1800 }),
+        body: JSON.stringify({ model, messages: formatted, max_tokens: voiceMode ? 180 : 16384 }),
       });
       if (!r.ok) {
         sendEvent('error', { error: `Erro ${provider} (${r.status}): ${(await r.text()).slice(0, 240)}` });
@@ -501,7 +509,7 @@ async function handleChatStream(body, res) {
         },
         body: JSON.stringify({
           model,
-          max_tokens: voiceMode ? 180 : 1800,
+          max_tokens: voiceMode ? 180 : 16384,
           system: systemInstruction,
           messages: messages.slice(-10).map((m, idx, arr) => {
             const isLast = idx === arr.length - 1 && m.role === 'user';
@@ -677,16 +685,30 @@ function startLocalDesktopServer() {
   });
 }
 
+function getAppIconPath() {
+  const icoPath = path.join(__dirname, 'icon.ico');
+  const pngPath = path.join(__dirname, 'icon.png');
+  if (process.platform === 'win32' && fs.existsSync(icoPath)) return icoPath;
+  if (fs.existsSync(pngPath)) return pngPath;
+  return undefined;
+}
+
 function createTrayIcon() {
-  const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-      <rect width="64" height="64" rx="14" fill="#16171A" stroke="#353841" stroke-width="2"/>
-      <path d="M18 20L32 46L46 20" fill="none" stroke="#F2F3F5" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="32" cy="22" r="5" fill="#E53935"/>
-    </svg>
-  `.trim();
-  const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
-  return nativeImage.createFromDataURL(dataUrl).resize({ width: 16, height: 16 });
+  const pngPath = path.join(__dirname, 'icon.png');
+  if (fs.existsSync(pngPath)) {
+    const img = nativeImage.createFromPath(pngPath);
+    if (!img.isEmpty()) {
+      return img.resize({ width: 16, height: 16, quality: 'best' });
+    }
+  }
+  const icoPath = path.join(__dirname, 'icon.ico');
+  if (fs.existsSync(icoPath)) {
+    const img = nativeImage.createFromPath(icoPath);
+    if (!img.isEmpty()) {
+      return img.resize({ width: 16, height: 16, quality: 'best' });
+    }
+  }
+  return nativeImage.createEmpty();
 }
 
 function startExtensionBridge() {
@@ -716,6 +738,7 @@ function startExtensionBridge() {
 }
 
 function createMainWindow() {
+  const iconPath = getAppIconPath();
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -723,6 +746,7 @@ function createMainWindow() {
     minHeight: 620,
     backgroundColor: '#0F1012',
     title: 'Vortex Code',
+    icon: iconPath,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -730,6 +754,14 @@ function createMainWindow() {
       nodeIntegration: false,
     },
   });
+
+  if (iconPath && mainWindow.setIcon) {
+    try {
+      mainWindow.setIcon(iconPath);
+    } catch {
+      // ignore
+    }
+  }
 
   const devUrl = process.env.VORTEX_DEV_URL;
   if (devUrl) {
@@ -748,19 +780,32 @@ function createMainWindow() {
   });
 }
 
+function sendFloatingStateToWindow() {
+  if (floatingWindow && !floatingWindow.isDestroyed()) {
+    floatingWindow.webContents.send('vortex:floating-state', floatingState);
+  }
+}
+
 function createFloatingWindow() {
+  // NEVER show floating panel when user is not logged in!
+  if (!isUserAuthenticated) {
+    return;
+  }
   if (floatingWindow && !floatingWindow.isDestroyed()) {
     floatingWindow.show();
+    sendFloatingStateToWindow();
     return;
   }
   floatingWindow = new BrowserWindow({
-    width: 186,
-    height: 58,
+    width: 184,
+    height: 68,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     resizable: false,
     skipTaskbar: true,
+    hasShadow: false,
+    icon: getAppIconPath(),
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -774,46 +819,169 @@ function createFloatingWindow() {
   <head>
     <meta charset="UTF-8" />
     <style>
-      html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; user-select: none; font-family: system-ui, sans-serif; }
-      .bar {
-        display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px; margin: 4px;
-        background: rgba(22, 23, 26, 0.94); border: 1px solid #353841; border-radius: 999px;
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .capsule {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 6px 8px;
+        border-radius: 9999px;
+        border: 1px solid #343844;
+        background: rgba(22, 23, 26, 0.96);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+      }
+      .grip {
         -webkit-app-region: drag;
+        width: 24px;
+        height: 36px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #7E8794;
+        cursor: grab;
       }
-      button {
-        -webkit-app-region: no-drag; width: 32px; height: 32px; border-radius: 999px;
-        border: none; background: #22252C; color: #F2F3F5; cursor: pointer; font-size: 13px;
-        display: flex; align-items: center; justify-content: center;
+      .grip:active { cursor: grabbing; }
+      .btn {
+        -webkit-app-region: no-drag;
+        width: 36px;
+        height: 36px;
+        border-radius: 9999px;
+        border: none;
+        background: #22252C;
+        color: #E4E7EC;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+        outline: none;
       }
-      button:hover { background: #E53935; }
-      button.live { background: #16A34A; color: #fff; }
-      .label { color: #98A0AB; font-size: 11px; flex: 1; }
+      .btn:hover { background: #2C3039; }
+      .btn.live {
+        background: #16A34A;
+        color: #FFFFFF;
+        box-shadow: 0 0 16px rgba(22, 163, 74, 0.65);
+      }
+      .btn.live:hover { background: #15803D; }
+      .btn.locked {
+        background: #191B20;
+        color: #555D6A;
+        cursor: not-allowed;
+      }
+      .btn.locked:hover { background: #191B20; }
+      .close {
+        -webkit-app-region: no-drag;
+        width: 28px;
+        height: 28px;
+        border-radius: 9999px;
+        border: none;
+        background: transparent;
+        color: #7E8794;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: background-color 140ms ease, color 140ms ease;
+        outline: none;
+      }
+      .close:hover {
+        background: #23262E;
+        color: #FFFFFF;
+      }
     </style>
   </head>
   <body>
-    <div class="bar">
-      <span class="label">Vortex</span>
-      <button id="mic" title="Microfone">🎙</button>
-      <button id="cam" title="Tela ao vivo">📷</button>
+    <div class="capsule">
+      <div class="grip" title="Arraste para mover o painel flutuante">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/>
+          <circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>
+        </svg>
+      </div>
+      <button id="mic" class="btn" title="Abrir voz / comando rápido">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          <line x1="12" x2="12" y1="19" y2="22"/>
+        </svg>
+      </button>
+      <button id="cam" class="btn" title="Compartilhar tela inteira do Windows com a IA">
+        <svg id="camIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+          <circle cx="12" cy="13" r="3"/>
+        </svg>
+      </button>
+      <button id="close" class="close" title="Ocultar painel flutuante">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+        </svg>
+      </button>
     </div>
     <script>
-      document.getElementById('mic').addEventListener('click', () => window.vortexDesktop.triggerQuickAction('mic'));
-      document.getElementById('cam').addEventListener('click', () => {
-        const cam = document.getElementById('cam');
-        cam.classList.toggle('live');
+      const camBtn = document.getElementById('cam');
+      const CAM_SVG = '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>';
+      const LOCK_SVG = '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>';
+      let currentState = { hasVision: true, liveScreenActive: false };
+
+      function applyState(st) {
+        currentState = { ...currentState, ...(st || {}) };
+        const icon = document.getElementById('camIcon');
+        camBtn.classList.remove('live', 'locked');
+        if (!currentState.hasVision) {
+          camBtn.classList.add('locked');
+          camBtn.disabled = true;
+          camBtn.title = 'Bloqueado: o modelo selecionado não possui visão';
+          icon.innerHTML = LOCK_SVG;
+        } else {
+          camBtn.disabled = false;
+          icon.innerHTML = CAM_SVG;
+          if (currentState.liveScreenActive) {
+            camBtn.classList.add('live');
+            camBtn.title = 'Tela inteira ATIVA (verde) — clique para parar';
+          } else {
+            camBtn.title = 'Compartilhar tela inteira do Windows com a IA';
+          }
+        }
+      }
+
+      document.getElementById('mic').addEventListener('click', () => {
+        window.vortexDesktop.triggerQuickAction('mic');
+      });
+      camBtn.addEventListener('click', () => {
+        if (!currentState.hasVision) return;
         window.vortexDesktop.triggerQuickAction('screenshot');
       });
+      document.getElementById('close').addEventListener('click', () => {
+        window.vortexDesktop.triggerQuickAction('close_floating');
+      });
+
+      if (window.vortexDesktop && window.vortexDesktop.onFloatingState) {
+        window.vortexDesktop.onFloatingState(applyState);
+      }
     </script>
   </body>
   </html>`;
 
   floatingWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  floatingWindow.webContents.on('did-finish-load', () => sendFloatingStateToWindow());
   floatingWindow.setAlwaysOnTop(true, 'screen-saver');
 }
 
-function createTray() {
-  tray = new Tray(createTrayIcon());
-  const menu = Menu.buildFromTemplate([
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const template = [
     {
       label: 'Abrir Vortex Code',
       click: () => {
@@ -823,7 +991,21 @@ function createTray() {
         }
       },
     },
-    { label: 'Mostrar painel flutuante', click: () => createFloatingWindow() },
+  ];
+
+  if (isUserAuthenticated) {
+    template.push({
+      label: 'Mostrar painel flutuante',
+      click: () => createFloatingWindow(),
+    });
+  } else {
+    template.push({
+      label: 'Painel flutuante (faça login primeiro)',
+      enabled: false,
+    });
+  }
+
+  template.push(
     { type: 'separator' },
     {
       label: 'Sair completamente',
@@ -831,10 +1013,16 @@ function createTray() {
         isQuitting = true;
         app.quit();
       },
-    },
-  ]);
+    }
+  );
+
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+}
+
+function createTray() {
+  tray = new Tray(createTrayIcon());
   tray.setToolTip('Vortex Code');
-  tray.setContextMenu(menu);
+  rebuildTrayMenu();
   tray.on('double-click', () => {
     if (mainWindow) {
       mainWindow.show();
@@ -968,8 +1156,26 @@ ipcMain.handle('vortex:browser-command', async (_evt, payload) => {
   return { ok: true, message: 'Comando enviado à extensão.' };
 });
 
+ipcMain.handle('vortex:set-auth-state', async (_evt, signedIn) => {
+  isUserAuthenticated = Boolean(signedIn);
+  rebuildTrayMenu();
+  if (!isUserAuthenticated && floatingWindow && !floatingWindow.isDestroyed()) {
+    floatingWindow.hide();
+    floatingWindow.destroy();
+    floatingWindow = null;
+  }
+});
+
+ipcMain.on('vortex:floating-state', (_evt, nextState) => {
+  floatingState = {
+    hasVision: Boolean(nextState?.hasVision),
+    liveScreenActive: Boolean(nextState?.liveScreenActive),
+  };
+  sendFloatingStateToWindow();
+});
+
 ipcMain.handle('vortex:set-floating', async (_evt, enabled) => {
-  if (enabled) createFloatingWindow();
+  if (enabled && isUserAuthenticated) createFloatingWindow();
   else if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.hide();
 });
 
@@ -986,6 +1192,23 @@ ipcMain.handle('vortex:extension-status', async () => {
 });
 
 ipcMain.on('vortex:quick-action', (_evt, action) => {
+  if (!isUserAuthenticated) {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return;
+  }
+  if (action === 'close_floating') {
+    if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.hide();
+    if (mainWindow) mainWindow.webContents.send('vortex:quick-action', 'close_floating');
+    return;
+  }
+  if (action === 'screenshot') {
+    // Only toggle entire-screen live sharing without yanking main window over active app!
+    if (mainWindow) mainWindow.webContents.send('vortex:quick-action', 'screenshot');
+    return;
+  }
   if (mainWindow) {
     mainWindow.show();
     mainWindow.focus();
@@ -994,6 +1217,9 @@ ipcMain.on('vortex:quick-action', (_evt, action) => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.vortexcode.desktop');
+  }
   // Automatically allow microphone, display capture, and clipboard permissions in the Windows desktop app
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     const allowed = new Set(['media', 'display-capture', 'clipboard-read', 'clipboard-sanitized-write']);

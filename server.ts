@@ -26,7 +26,7 @@ Regras obrigatórias:
 1. Chame o usuário EXCLUSIVAMENTE de "senhor".
 2. Responda em português brasileiro claro, bem estruturado, objetivo e elegante.
 3. Organize sempre suas respostas no chat com títulos curtos (## ou ###), parágrafos breves, listas com marcadores (-) ou numeradas (1.) e negrito nos pontos principais. Evite poluição visual e evite emojis.
-4. Ao enviar código, use sempre crases triplas com o nome da linguagem (\`\`\`powershell, \`\`\`typescript, \`\`\`python, \`\`\`html, etc.).
+4. Ao enviar código, use sempre crases triplas com o nome da linguagem (\`\`\`powershell, \`\`\`typescript, \`\`\`python, \`\`\`html, etc.). Quando o senhor pedir código grande ou completo (mesmo milhares de linhas), entregue o código 100% completo sem cortar, sem omitir trechos e sem escrever "resto do código aqui". Não há limite de quantidade de blocos de código nem de linhas.
 5. Quando a pergunta envolver notícias, preços, clima, eventos atuais, datas recentes ou fatos que precisam de confirmação atualizada, use a busca na internet para responder com dados reais e atualizados.
 6. Quando o senhor pedir QUALQUER ação no PC ou navegador (abrir/fechar aplicativo, abrir site, tocar música no Spotify dentro do app ou web, tocar vídeo no YouTube, desligar/reiniciar/suspender o PC, executar PowerShell, ver a tela ou controlar abas no Opera GX/Chrome/Edge), inclua EXATAMENTE UM bloco no final da resposta:
 <vortex_action>{"type":"TIPO","title":"TITULO CURTO","payload":"COMANDO_OU_ALVO","description":"EXPLICACAO"}</vortex_action>
@@ -469,7 +469,7 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
     const pdfBase64 = fileAttachment?.kind === 'pdf' ? fileAttachment.base64 || '' : '';
     const textFileBlock =
       fileAttachment?.kind === 'text' && fileAttachment.textContent
-        ? `\n\n[Arquivo anexado pelo senhor: ${fileAttachment.name || 'arquivo.txt'}]\n\`\`\`\n${String(fileAttachment.textContent).slice(0, 18000)}\n\`\`\``
+        ? `\n\n[Arquivo anexado pelo senhor: ${fileAttachment.name || 'arquivo.txt'}]\n\`\`\`\n${String(fileAttachment.textContent).slice(0, 500000)}\n\`\`\``
         : '';
 
     let rawOutput = '';
@@ -580,7 +580,7 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
         body: JSON.stringify({
           model,
           messages: formattedMessages,
-          max_tokens: voiceMode ? 240 : 1800,
+          max_tokens: voiceMode ? 240 : 16384,
         }),
       });
 
@@ -631,7 +631,7 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
         },
         body: JSON.stringify({
           model,
-          max_tokens: voiceMode ? 240 : 1800,
+          max_tokens: voiceMode ? 240 : 16384,
           system: systemInstruction,
           messages: formattedMessages,
         }),
@@ -701,7 +701,7 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
     }
 
     const lastUser = messages[messages.length - 1];
-    const shouldSearch = !voiceMode || needsLiveWebSearch(lastUser?.content || '');
+    const shouldSearch = needsLiveWebSearch(lastUser?.content || '');
     const activityLog: string[] = [];
 
     const pushStatus = (phase: 'thinking' | 'searching' | 'action' | 'writing', label: string) => {
@@ -720,7 +720,7 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
     const pdfBase64 = fileAttachment?.kind === 'pdf' ? fileAttachment.base64 || '' : '';
     const textFileBlock =
       fileAttachment?.kind === 'text' && fileAttachment.textContent
-        ? `\n\n[Arquivo anexado pelo senhor: ${fileAttachment.name || 'arquivo.txt'}]\n\`\`\`\n${String(fileAttachment.textContent).slice(0, 18000)}\n\`\`\``
+        ? `\n\n[Arquivo anexado pelo senhor: ${fileAttachment.name || 'arquivo.txt'}]\n\`\`\`\n${String(fileAttachment.textContent).slice(0, 500000)}\n\`\`\``
         : '';
 
     let rawOutput = '';
@@ -797,7 +797,10 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
           system_instruction: systemInstruction,
           ...(useSearchTool ? { tools: [{ type: 'google_search' }] } : {}),
           generation_config: {
-            thinking_level: voiceMode || targetModel === 'gemini-3.5-flash-lite' ? 'minimal' : 'low',
+            thinking_level:
+              voiceMode || targetModel === 'gemini-3.5-flash-lite' || !useSearchTool
+                ? 'minimal'
+                : 'low',
           },
           stream: true,
           store: false,
@@ -970,7 +973,7 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
         body: JSON.stringify({
           model,
           messages: formattedMessages,
-          max_tokens: voiceMode ? 180 : 1800,
+          max_tokens: voiceMode ? 180 : 16384,
         }),
       });
 
@@ -1020,7 +1023,7 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
         },
         body: JSON.stringify({
           model,
-          max_tokens: voiceMode ? 180 : 1800,
+          max_tokens: voiceMode ? 180 : 16384,
           system: systemInstruction,
           messages: formattedMessages,
         }),

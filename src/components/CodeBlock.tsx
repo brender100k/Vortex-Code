@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Copy, Download } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Check, Copy, Download, Maximize2, Minimize2 } from 'lucide-react';
 
 interface CodeBlockProps {
   language: string;
@@ -72,7 +72,6 @@ function tokenizeLine(line: string, lang: string): Token[] {
   let i = 0;
 
   while (i < line.length) {
-    // Comments
     if (!isHashComment && !isSqlComment && line[i] === '/' && line[i + 1] === '/') {
       tokens.push({ type: 'comment', value: line.slice(i) });
       break;
@@ -93,7 +92,6 @@ function tokenizeLine(line: string, lang: string): Token[] {
       continue;
     }
 
-    // Strings
     if (line[i] === '"' || line[i] === "'" || line[i] === '`') {
       const quote = line[i];
       let j = i + 1;
@@ -113,7 +111,6 @@ function tokenizeLine(line: string, lang: string): Token[] {
       continue;
     }
 
-    // PowerShell / Bash variables ($var) or flags (-Force)
     if (line[i] === '$' && /[a-zA-Z_]/.test(line[i + 1] || '')) {
       let j = i + 1;
       while (j < line.length && /[a-zA-Z0-9_:]/.test(line[j])) j++;
@@ -122,7 +119,6 @@ function tokenizeLine(line: string, lang: string): Token[] {
       continue;
     }
 
-    // HTML tags
     if (isHtml && line[i] === '<' && /[a-zA-Z\/]/.test(line[i + 1] || '')) {
       let j = i + 1;
       while (j < line.length && /[a-zA-Z0-9\/:-]/.test(line[j])) j++;
@@ -131,7 +127,6 @@ function tokenizeLine(line: string, lang: string): Token[] {
       continue;
     }
 
-    // Numbers
     if (/[0-9]/.test(line[i]) && (i === 0 || !/[a-zA-Z_]/.test(line[i - 1]))) {
       let j = i + 1;
       while (j < line.length && /[0-9._xXa-fA-F]/.test(line[j])) j++;
@@ -140,7 +135,6 @@ function tokenizeLine(line: string, lang: string): Token[] {
       continue;
     }
 
-    // Identifiers / Keywords / Function names
     if (/[a-zA-Z_]/.test(line[i])) {
       let j = i + 1;
       while (j < line.length && /[a-zA-Z0-9_-]/.test(line[j])) j++;
@@ -174,15 +168,60 @@ const TOKEN_CLASSES: Record<Token['type'], string> = {
   tag: 'text-[#7EE787]',
 };
 
+const ROW_HEIGHT = 21;
+const VIRTUALIZE_THRESHOLD = 400;
+const OVERSCAN = 30;
+const MAX_VIEWPORT_HEIGHT = 560;
+
 export const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+
   const displayLang = (language || 'text').toLowerCase();
 
-  const lines = useMemo(() => code.replace(/\n$/, '').split('\n'), [code]);
+  // Preserve full code without any line limit; only trim phantom trailing blank newline(s)
+  const normalizedCode = useMemo(() => code.replace(/\r\n/g, '\n').replace(/\n+$/, ''), [code]);
+  const lines = useMemo(() => normalizedCode.split('\n'), [normalizedCode]);
+  const lineCount = lines.length;
+  const lineLabel =
+    lineCount === 1 ? '1 linha' : `${lineCount.toLocaleString('pt-BR')} linhas`;
+
+  // Dynamic gutter width so line numbers like 10000 never clip
+  const digits = String(lineCount).length;
+  const gutterWidthClass =
+    digits <= 2
+      ? 'w-7'
+      : digits === 3
+        ? 'w-9'
+        : digits === 4
+          ? 'w-11'
+          : digits === 5
+            ? 'w-14'
+            : 'w-16';
+
+  const isVeryLong = lineCount > 80;
+  const shouldVirtualize = lineCount > VIRTUALIZE_THRESHOLD && !expanded;
+
+  const visibleRange = useMemo(() => {
+    if (!shouldVirtualize) {
+      return { start: 0, end: lineCount, topSpacer: 0, bottomSpacer: 0 };
+    }
+    const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+    const visibleCount = Math.ceil(MAX_VIEWPORT_HEIGHT / ROW_HEIGHT) + OVERSCAN * 2;
+    const end = Math.min(lineCount, start + visibleCount);
+    return {
+      start,
+      end,
+      topSpacer: start * ROW_HEIGHT,
+      bottomSpacer: Math.max(0, (lineCount - end) * ROW_HEIGHT),
+    };
+  }, [lineCount, scrollTop, shouldVirtualize]);
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(code);
+      await navigator.clipboard.writeText(normalizedCode);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -193,7 +232,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
   const handleDownload = () => {
     const ext = LANG_EXTENSIONS[displayLang] || 'txt';
     const filename = `vortex-code-snippet.${ext}`;
-    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([normalizedCode], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -204,11 +243,54 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
     URL.revokeObjectURL(url);
   };
 
+  const renderLine = (line: string, idx: number) => (
+    <div key={idx} className="flex min-w-max h-[21px] leading-[21px]">
+      <span
+        className={`mr-4 inline-block shrink-0 select-none text-right text-[#4E5562] tabular-nums ${gutterWidthClass}`}
+      >
+        {idx + 1}
+      </span>
+      <span className="whitespace-pre">
+        {line.length === 0
+          ? '\u00A0'
+          : line.length > 600
+            ? <span className="text-[#E4E7EC]">{line}</span>
+            : tokenizeLine(line, displayLang).map((tok, tIdx) => (
+                <span key={tIdx} className={TOKEN_CLASSES[tok.type]}>
+                  {tok.value}
+                </span>
+              ))}
+      </span>
+    </div>
+  );
+
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-[#2C3038] bg-[#111215]">
-      <div className="flex items-center justify-between border-b border-[#22252C] bg-[#17191E] px-4 py-2">
-        <span className="font-mono text-xs text-[#9AA2AE]">{displayLang}</span>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252C] bg-[#17191E] px-4 py-2">
+        <div className="flex items-center gap-2.5">
+          <span className="font-mono text-xs font-medium text-[#C8CDD6]">{displayLang}</span>
+          <span className="text-[11px] text-[#7E8794] tabular-nums">· {lineLabel}</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {isVeryLong && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-[#9AA2AE] transition-colors hover:bg-[#23262E] hover:text-white whitespace-nowrap shrink-0"
+            >
+              {expanded ? (
+                <>
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span>Recolher</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>Expandir</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopy}
@@ -227,25 +309,27 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
           </button>
         </div>
       </div>
-      <div className="overflow-x-auto px-4 py-3.5">
-        <pre className="font-mono text-[13px] leading-relaxed">
+
+      <div
+        ref={scrollerRef}
+        onScroll={
+          shouldVirtualize ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined
+        }
+        className={`overflow-x-auto px-4 py-3.5 ${
+          isVeryLong && !expanded ? 'max-h-[560px] overflow-y-auto' : ''
+        }`}
+      >
+        <pre className="font-mono text-[13px]">
           <code>
-            {lines.map((line, idx) => (
-              <div key={idx} className="flex min-w-max">
-                <span className="mr-4 inline-block w-6 select-none text-right text-[#4E5562] tabular-nums">
-                  {idx + 1}
-                </span>
-                <span>
-                  {line.length === 0
-                    ? '\u00A0'
-                    : tokenizeLine(line, displayLang).map((tok, tIdx) => (
-                        <span key={tIdx} className={TOKEN_CLASSES[tok.type]}>
-                          {tok.value}
-                        </span>
-                      ))}
-                </span>
-              </div>
-            ))}
+            {visibleRange.topSpacer > 0 && (
+              <div style={{ height: `${visibleRange.topSpacer}px` }} aria-hidden="true" />
+            )}
+            {lines
+              .slice(visibleRange.start, visibleRange.end)
+              .map((line, offset) => renderLine(line, visibleRange.start + offset))}
+            {visibleRange.bottomSpacer > 0 && (
+              <div style={{ height: `${visibleRange.bottomSpacer}px` }} aria-hidden="true" />
+            )}
           </code>
         </pre>
       </div>

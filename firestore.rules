@@ -141,7 +141,7 @@ service cloud.firestore {
         ])
         && data.ownerId is string && data.ownerId == userId
         && data.role is string && data.role in ['user', 'assistant']
-        && data.content is string && data.content.size() <= 32000
+        && data.content is string && data.content.size() <= 920000
         && data.hasAttachment is bool
         && data.attachmentName is string && data.attachmentName.size() <= 120
         && data.actionStatus is string && data.actionStatus in [

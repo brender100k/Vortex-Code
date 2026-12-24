@@ -82,7 +82,9 @@ import { FloatingPanel } from './components/FloatingPanel';
 import { MessageContent } from './components/MessageContent';
 import { PermissionModal } from './components/PermissionModal';
 import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
+import { SplashScreen } from './components/SplashScreen';
 import { VoiceCallModal } from './components/VoiceCallModal';
+import { TERMS_STORAGE_KEY, WelcomeTermsScreen } from './components/WelcomeTermsScreen';
 
 const DEFAULT_PROFILE: UserProfile = {
   ownerId: '',
@@ -111,6 +113,14 @@ const QUICK_SUGGESTIONS = [
 
 function VortexWorkspace() {
   const [authReady, setAuthReady] = useState(false);
+  const [splashDone, setSplashDone] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(TERMS_STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [user, setUser] = useState<User | null>(null);
   const [loadingData, setLoadingData] = useState(false);
 
@@ -160,6 +170,7 @@ function VortexWorkspace() {
   const sendingRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   const activeConvIdRef = useRef<string | null>(null);
+  const skipNextLoadConvIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     aiCallMutedRef.current = aiCallMuted;
@@ -277,7 +288,7 @@ function VortexWorkspace() {
     setLoadingData(true);
     (async () => {
       try {
-        const [loadedProfile, loadedKeys, loadedPerms, loadedConvs, loadedCfg] = await Promise.all([
+        const [profileRes, keysRes, permsRes, convsRes, cfgRes] = await Promise.allSettled([
           ensureUserProfile(user.uid, user.email || '', user.displayName || ''),
           loadApiKeys(user.uid),
           loadPermissions(user.uid),
@@ -285,17 +296,48 @@ function VortexWorkspace() {
           loadSystemConfig(),
         ]);
         if (cancelled) return;
-        setProfile(loadedProfile);
-        setApiKeys(loadedKeys);
-        setPermissions(loadedPerms);
-        permissionsRef.current = loadedPerms;
-        setConversations(loadedConvs);
-        setSystemConfig(loadedCfg);
-        if (loadedConvs.length > 0) {
-          setActiveConvId(loadedConvs[0].id);
-        } else {
-          setActiveConvId(null);
-          setMessages([]);
+
+        if (profileRes.status === 'fulfilled') {
+          setProfile(profileRes.value);
+        }
+        if (keysRes.status === 'fulfilled') {
+          setApiKeys(keysRes.value);
+          const restoredCount = Object.keys(keysRes.value).length;
+          if (restoredCount > 0) {
+            showToast(
+              `Conta sincronizada: ${restoredCount} ${
+                restoredCount === 1 ? 'chave de API recuperada' : 'chaves de API recuperadas'
+              }.`
+            );
+          }
+        }
+        if (permsRes.status === 'fulfilled') {
+          setPermissions(permsRes.value);
+          permissionsRef.current = permsRes.value;
+        }
+        if (convsRes.status === 'fulfilled') {
+          setConversations(convsRes.value);
+          if (convsRes.value.length > 0) {
+            setActiveConvId(convsRes.value[0].id);
+          } else {
+            setActiveConvId(null);
+            setMessages([]);
+          }
+        }
+        if (cfgRes.status === 'fulfilled') {
+          setSystemConfig(cfgRes.value);
+        }
+
+        const firstFailure = [profileRes, keysRes, permsRes, convsRes].find(
+          (r) => r.status === 'rejected'
+        ) as PromiseRejectedResult | undefined;
+        if (firstFailure) {
+          showToast(
+            firstFailure.reason instanceof Error
+              ? firstFailure.reason.message
+              : 'Alguns dados demoraram para sincronizar do Firebase.',
+            'error'
+          );
         }
       } catch (err) {
         showToast(
@@ -314,21 +356,42 @@ function VortexWorkspace() {
 
   useEffect(() => {
     const desktop = window.vortexDesktop;
-    if (!desktop?.isDesktop || !user) return;
+    if (!desktop?.isDesktop) return;
+    if (desktop.setAuthState) {
+      void desktop.setAuthState(Boolean(user));
+    }
+    if (!user) {
+      void desktop.setFloatingPanel(false);
+      return;
+    }
     void desktop.setFloatingPanel(profile.floatingPanelEnabled);
     void desktop.setBackgroundMode(profile.runInBackground);
   }, [profile.floatingPanelEnabled, profile.runInBackground, user]);
 
   useEffect(() => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.syncFloatingState || !user) return;
+    desktop.syncFloatingState({
+      hasVision: profile.activeModelHasVision,
+      liveScreenActive,
+    });
+  }, [liveScreenActive, profile.activeModelHasVision, user]);
+
+  useEffect(() => {
     if (!user || !activeConvId) {
-      setMessages([]);
+      if (!sendingRef.current) setMessages([]);
       return;
     }
+    if (skipNextLoadConvIdRef.current === activeConvId) {
+      skipNextLoadConvIdRef.current = null;
+      return;
+    }
+    if (sendingRef.current) return;
     let cancelled = false;
     (async () => {
       try {
         const list = await loadMessages(user.uid, activeConvId);
-        if (!cancelled) setMessages(list);
+        if (!cancelled && !sendingRef.current) setMessages(list);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Erro ao carregar mensagens.', 'error');
       }
@@ -533,22 +596,11 @@ function VortexWorkspace() {
       const text = rawText.trim();
       let currentAttachment = isVoiceMode ? null : attachment;
 
-      // If Live Screen Share (green camera) is active and model supports vision, grab the live frame automatically!
-      if (!currentAttachment && liveScreenRef.current && profile.activeModelHasVision) {
-        const liveFrame = await grabLiveScreenFrame();
-        if (liveFrame.ok && liveFrame.base64) {
-          currentAttachment = {
-            name: 'tela-ao-vivo.jpg',
-            mimeType: 'image/jpeg',
-            kind: 'image',
-            base64: liveFrame.base64,
-            dataUrl: liveFrame.dataUrl,
-          };
-        }
+      if (!text && !currentAttachment && !(liveScreenRef.current && profile.activeModelHasVision)) {
+        return;
       }
 
-      if (!text && !currentAttachment) return;
-
+      // Lock synchronously BEFORE any await to prevent double-submit / double API calls!
       sendingRef.current = true;
       setSending(true);
       if (!isVoiceMode) {
@@ -558,34 +610,53 @@ function VortexWorkspace() {
       setCallLiveStatus(isVoiceMode ? 'Processando fala rapidamente...' : 'Analisando o pedido...');
       if (isVoiceMode) setLastSpokenReply('');
 
+      const tempUserId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const tempAssistantId = `stream_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
       try {
-        let convId = activeConvIdRef.current;
-        if (!convId) {
-          const title = (text || currentAttachment?.name || 'Nova conversa').slice(0, 48);
-          const created = await createConversation(
-            user.uid,
-            title,
-            profile.activeProvider,
-            profile.activeModel
-          );
-          convId = created.id;
-          activeConvIdRef.current = convId;
-          setConversations((prev) => [created, ...prev]);
-          setActiveConvId(convId);
+        // If Live Screen Share (green camera) is active and model supports vision, grab the live frame automatically!
+        if (!currentAttachment && liveScreenRef.current && profile.activeModelHasVision) {
+          const liveFrame = await grabLiveScreenFrame();
+          if (liveFrame.ok && liveFrame.base64) {
+            currentAttachment = {
+              name: 'tela-ao-vivo.jpg',
+              mimeType: 'image/jpeg',
+              kind: 'image',
+              base64: liveFrame.base64,
+              dataUrl: liveFrame.dataUrl,
+            };
+          }
         }
 
-        const userMsg = await appendMessage(user.uid, convId, {
+        if (!text && !currentAttachment) {
+          return;
+        }
+
+        const userText =
+          text || `Analise o anexo "${currentAttachment?.name || 'arquivo'}", senhor.`;
+
+        const optimisticUserMsg: ChatMessage = {
+          id: tempUserId,
+          ownerId: user.uid,
           role: 'user',
-          content: text || `Analise o anexo "${currentAttachment?.name || 'arquivo'}", senhor.`,
+          content: userText,
           hasAttachment: Boolean(currentAttachment),
           attachmentName: currentAttachment?.name || '',
+          actionStatus: 'none',
+          actionType: '',
+          actionTitle: '',
+          actionPayload: '',
           localImagePreview:
             currentAttachment?.kind === 'image' ? currentAttachment.dataUrl : undefined,
-        });
+        };
 
-        const historySnapshot = [...messagesRef.current, userMsg];
+        const priorHistory = messagesRef.current.filter((m) => !m.streaming);
+        const historySnapshot = [...priorHistory, optimisticUserMsg];
+
+        const initialStatus = isVoiceMode
+          ? 'Processando fala rapidamente...'
+          : 'Analisando o pedido do senhor...';
+
         const placeholderMsg: ChatMessage = {
           id: tempAssistantId,
           ownerId: user.uid,
@@ -598,17 +669,54 @@ function VortexWorkspace() {
           actionTitle: '',
           actionPayload: '',
           streaming: true,
-          liveStatus: isVoiceMode ? 'Processando fala rapidamente...' : 'Analisando o pedido do senhor...',
-          activityLog: [isVoiceMode ? 'Processando fala rapidamente...' : 'Analisando o pedido do senhor...'],
+          liveStatus: initialStatus,
+          activityLog: [initialStatus],
           thoughtSummary: '',
           sources: [],
         };
+
+        // Show user message + live placeholder INSTANTLY (0ms) and update ref synchronously
+        messagesRef.current = historySnapshot;
         setMessages([...historySnapshot, placeholderMsg]);
 
         const activeKey =
           profile.activeProvider === 'free_gemini'
             ? ''
             : apiKeys[profile.activeProvider as ApiKeyProviderId]?.apiKey || '';
+
+        // Persist conversation + user message in PARALLEL with starting the AI stream (huge speed boost!)
+        const persistUserPromise = (async () => {
+          let targetConvId = activeConvIdRef.current;
+          if (!targetConvId) {
+            const title = (text || currentAttachment?.name || 'Nova conversa').slice(0, 48);
+            const created = await createConversation(
+              user.uid,
+              title,
+              profile.activeProvider,
+              profile.activeModel
+            );
+            targetConvId = created.id;
+            skipNextLoadConvIdRef.current = targetConvId;
+            activeConvIdRef.current = targetConvId;
+            setConversations((prev) => [created, ...prev]);
+            setActiveConvId(targetConvId);
+          }
+
+          const savedUser = await appendMessage(user.uid, targetConvId, {
+            role: 'user',
+            content: userText,
+            hasAttachment: Boolean(currentAttachment),
+            attachmentName: currentAttachment?.name || '',
+            localImagePreview:
+              currentAttachment?.kind === 'image' ? currentAttachment.dataUrl : undefined,
+          });
+
+          setMessages((prev) => prev.map((m) => (m.id === tempUserId ? savedUser : m)));
+          messagesRef.current = messagesRef.current.map((m) =>
+            m.id === tempUserId ? savedUser : m
+          );
+          return targetConvId;
+        })();
 
         const res = await fetch('/api/ai/chat/stream', {
           method: 'POST',
@@ -630,6 +738,8 @@ function VortexWorkspace() {
               : undefined,
           }),
         });
+
+        const convId = await persistUserPromise;
 
         if (!res.ok || !res.body) {
           throw new Error(`Falha na conexão com o servidor (HTTP ${res.status}).`);
@@ -871,9 +981,11 @@ function VortexWorkspace() {
         setVoiceCallOpen(true);
       } else if (action === 'screenshot') {
         void handleToggleLiveScreen();
+      } else if (action === 'close_floating') {
+        void handleUpdateProfile({ floatingPanelEnabled: false });
       }
     });
-  }, [handleToggleLiveScreen, user]);
+  }, [handleToggleLiveScreen, handleUpdateProfile, user]);
 
   // Unified Image + File (PDF, code, text, CSV, JSON) upload handler
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -917,7 +1029,7 @@ function VortexWorkspace() {
           name: file.name,
           mimeType: file.type || 'text/plain',
           kind: 'text',
-          textContent: String(reader.result || '').slice(0, 18000),
+          textContent: String(reader.result || '').slice(0, 500000),
         });
       };
       reader.readAsText(file);
@@ -1026,12 +1138,17 @@ function VortexWorkspace() {
     void handleUpdateProfile({ floatingPanelEnabled: true, floatingPanelX: x, floatingPanelY: y });
   };
 
-  if (!authReady) {
+  if (!splashDone || !authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0F1012] text-[#98A0AB]">
-        <Loader2 className="h-5 w-5 animate-spin text-[#E53935]" />
-      </div>
+      <SplashScreen
+        ready={authReady}
+        onFinished={() => setSplashDone(true)}
+      />
     );
+  }
+
+  if (!termsAccepted) {
+    return <WelcomeTermsScreen onAccept={() => setTermsAccepted(true)} />;
   }
 
   if (!user) {
@@ -1394,11 +1511,6 @@ function VortexWorkspace() {
 
                           {msg.content ? (
                             <MessageContent content={msg.content} sources={msg.sources} />
-                          ) : msg.streaming ? (
-                            <div className="flex items-center gap-2 py-1 text-xs text-[#8E96A4]">
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E53935]" />
-                              <span>{msg.liveStatus || 'Pensando...'}</span>
-                            </div>
                           ) : null}
 
                           {!msg.streaming && msg.content && (

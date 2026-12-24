@@ -14,9 +14,9 @@
     "node_modules/jszip/**/*"
   ],
   "win": {
+    "icon": "electron/icon.ico",
     "target": [
-      { "target": "nsis", "arch": ["x64"] },
-      { "target": "portable", "arch": ["x64"] }
+      { "target": "nsis", "arch": ["x64"] }
     ],
     "artifactName": "Vortex-Code-${version}-${arch}.${ext}",
     "signAndEditExecutable": false
@@ -26,9 +26,9 @@
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
-    "shortcutName": "Vortex Code"
-  },
-  "portable": {
-    "artifactName": "Vortex-Code-Portable-${version}.exe"
+    "shortcutName": "Vortex Code",
+    "installerIcon": "electron/icon.ico",
+    "uninstallerIcon": "electron/icon.ico",
+    "installerHeaderIcon": "electron/icon.ico"
   }
 }

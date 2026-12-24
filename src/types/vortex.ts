@@ -305,13 +305,15 @@ export interface VortexDesktopBridge {
   sendBrowserCommand: (payload: Record<string, unknown>) => Promise<{ ok: boolean; message: string }>;
   setFloatingPanel: (enabled: boolean) => Promise<void>;
   setBackgroundMode: (enabled: boolean) => Promise<void>;
+  setAuthState?: (signedIn: boolean) => Promise<void>;
+  syncFloatingState?: (state: { hasVision: boolean; liveScreenActive: boolean }) => void;
   getExtensionStatus: () => Promise<{ connected: boolean; clients: number; version?: string }>;
   applyWindowsCursor?: (
     curBase64: string,
     cursorId: string
   ) => Promise<{ ok: boolean; error?: string }>;
   restoreWindowsCursor?: () => Promise<{ ok: boolean; error?: string }>;
-  onQuickAction?: (callback: (action: 'mic' | 'screenshot') => void) => () => void;
+  onQuickAction?: (callback: (action: 'mic' | 'screenshot' | 'close_floating') => void) => () => void;
 }
 
 declare global {

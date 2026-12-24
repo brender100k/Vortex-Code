@@ -18,8 +18,15 @@ export async function startLiveScreenShare(
   onEnded?: () => void
 ): Promise<{ ok: boolean; error?: string }> {
   if (window.vortexDesktop?.isDesktop) {
-    // In Electron desktop, desktopCapturer grabs live frames on demand without prompting every time
-    return { ok: true };
+    try {
+      const check = await window.vortexDesktop.captureScreen();
+      if (!check.ok) {
+        return { ok: false, error: check.error || 'Permissão para capturar a tela inteira do Windows negada.' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Não foi possível acessar a tela inteira do Windows.' };
+    }
   }
 
   stopLiveScreenShare();
@@ -29,7 +36,7 @@ export async function startLiveScreenShare(
       return { ok: false, error: 'Compartilhamento de tela ao vivo não suportado neste navegador.' };
     }
     const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: true,
+      video: { displaySurface: 'monitor' } as MediaTrackConstraints,
       audio: false,
     });
     const video = document.createElement('video');

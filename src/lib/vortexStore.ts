@@ -394,7 +394,7 @@ export async function appendMessage(
   const docData = {
     ownerId: auth.currentUser?.uid || uid,
     role: msg.role,
-    content: msg.content.slice(0, 31500),
+    content: msg.content.slice(0, 900000),
     hasAttachment: Boolean(msg.hasAttachment),
     attachmentName: (msg.attachmentName || '').slice(0, 120),
     actionStatus: msg.actionStatus || (msg.action ? 'pending' : 'none'),
@@ -428,7 +428,7 @@ export async function updateMessageActionStatus(
   const path = `users/${uid}/conversations/${convId}/messages/${messageId}`;
   try {
     const payload: Record<string, unknown> = { actionStatus };
-    if (content !== undefined) payload.content = content.slice(0, 31500);
+    if (content !== undefined) payload.content = content.slice(0, 900000);
     await updateDoc(doc(db, 'users', uid, 'conversations', convId, 'messages', messageId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
