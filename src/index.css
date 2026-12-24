@@ -1,0 +1,168 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-canvas: #0f1012;
+  --color-surface: #16171a;
+  --color-elevated: #1e2024;
+  --color-border-subtle: #27292f;
+  --color-border-strong: #353841;
+  --color-crimson: #e53935;
+  --color-crimson-deep: #991b1b;
+  --color-ink: #f2f3f5;
+  --color-ink-muted: #98a0ab;
+  --color-ink-faint: #666e7a;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0f1012;
+    color: #f2f3f5;
+    font-family: var(--font-sans);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    outline: none;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    box-shadow: 0 0 0 2px rgba(229, 57, 53, 0.55);
+  }
+}
+
+/* Subtle graphite scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2d34;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a3e47;
+}
+
+/* Giant crimson voice sphere animations (compositor-only: transform & opacity) */
+@keyframes vortex-orb-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.96;
+  }
+  50% {
+    transform: scale(1.035);
+    opacity: 1;
+  }
+}
+
+@keyframes vortex-orb-listen {
+  0%,
+  100% {
+    transform: scale(1.04);
+  }
+  50% {
+    transform: scale(1.1);
+  }
+}
+
+@keyframes vortex-orb-speak {
+  0% {
+    transform: scale(1.01);
+  }
+  25% {
+    transform: scale(1.09);
+  }
+  50% {
+    transform: scale(1.02);
+  }
+  75% {
+    transform: scale(1.11);
+  }
+  100% {
+    transform: scale(1.01);
+  }
+}
+
+@keyframes vortex-ring-pulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+@keyframes vortex-spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.orb-idle {
+  animation: vortex-orb-breathe 4.4s ease-in-out infinite;
+}
+
+.orb-listening {
+  animation: vortex-orb-listen 0.85s ease-in-out infinite;
+}
+
+.orb-speaking {
+  animation: vortex-orb-speak 0.65s ease-in-out infinite;
+}
+
+.orb-thinking {
+  animation: vortex-orb-breathe 1.6s ease-in-out infinite;
+}
+
+.orb-ring-active {
+  animation: vortex-ring-pulse 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.orb-sheen-spin {
+  animation: vortex-spin-slow 18s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb-idle,
+  .orb-listening,
+  .orb-speaking,
+  .orb-thinking,
+  .orb-ring-active,
+  .orb-sheen-spin {
+    animation: none;
+  }
+}

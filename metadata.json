@@ -1,0 +1,6 @@
+{
+  "name": "Vortex Code",
+  "description": "Assistente de IA desktop para Windows com modo ligação por voz, painel flutuante, blocos de código coloridos, permissões de controle do PC, extensão de navegador e build automático via GitHub Actions.",
+  "requestFramePermissions": ["microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,833 @@
+import React, { useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Check,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Loader2,
+  Mic,
+  Monitor,
+  MousePointer2,
+  Package,
+  Puzzle,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
+import {
+  ACTION_LABELS,
+  ADMIN_EMAIL,
+  BUILTIN_FREE_MODELS,
+  ELEVENLABS_CURATED_VOICES,
+  EXTENSION_VERSION,
+  FREE_PROVIDER_KEYS,
+  GEMINI_TTS_VOICES,
+  PAID_CHAT_PROVIDERS,
+  VOICE_PROVIDERS,
+  type ApiKeyProviderId,
+  type ApiKeyRecord,
+  type ChatProviderId,
+  type PermissionRule,
+  type ProviderCatalogMeta,
+  type ProviderModelItem,
+  type ProviderVoiceItem,
+  type UserProfile,
+  type VoiceProviderId,
+} from '../types/vortex';
+import { VORTEX_CURSORS, svgToDataUrl } from '../lib/cursors';
+import { speakText } from '../lib/speech';
+import { AdminPanel } from './AdminPanel';
+
+export type SettingsTabId =
+  | 'free'
+  | 'paid'
+  | 'voice'
+  | 'cursors'
+  | 'system'
+  | 'extension'
+  | 'windows'
+  | 'admin';
+
+interface SettingsModalProps {
+  open: boolean;
+  initialTab?: SettingsTabId;
+  onClose: () => void;
+  user: User;
+  profile: UserProfile;
+  apiKeys: Partial<Record<ApiKeyProviderId, ApiKeyRecord>>;
+  permissions: PermissionRule[];
+  onSaveApiKey: (
+    providerId: ApiKeyProviderId,
+    apiKey: string,
+    items: Array<ProviderModelItem | ProviderVoiceItem>
+  ) => Promise<void>;
+  onRemoveApiKey: (providerId: ApiKeyProviderId) => Promise<void>;
+  onUpdateProfile: (partial: Partial<UserProfile>) => Promise<void>;
+  onRevokePermission: (actionKey: string) => Promise<void>;
+  onResetFloatingPos: (preset: 'top' | 'center') => void;
+  onApplyCursor: (cursorId: string, alsoWindows: boolean) => Promise<void>;
+  onRestoreWindowsCursor: () => Promise<void>;
+  extensionConnected: boolean;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  initialTab = 'free',
+  onClose,
+  user,
+  profile,
+  apiKeys,
+  permissions,
+  onSaveApiKey,
+  onRemoveApiKey,
+  onUpdateProfile,
+  onRevokePermission,
+  onResetFloatingPos,
+  onApplyCursor,
+  onRestoreWindowsCursor,
+  extensionConnected,
+}) => {
+  const [tab, setTab] = useState<SettingsTabId>(initialTab);
+  const [voiceSubTab, setVoiceSubTab] = useState<ApiKeyProviderId>('elevenlabs');
+  const [draftKeys, setDraftKeys] = useState<Partial<Record<ApiKeyProviderId, string>>>({});
+  const [showKey, setShowKey] = useState<Partial<Record<ApiKeyProviderId, boolean>>>({});
+  const [busyProvider, setBusyProvider] = useState<ApiKeyProviderId | null>(null);
+  const [feedback, setFeedback] = useState<
+    Partial<Record<ApiKeyProviderId, { kind: 'ok' | 'error'; text: string }>>
+  >({});
+  const [testingVoice, setTestingVoice] = useState(false);
+
+  const isAdmin = (user.email || '').toLowerCase() === ADMIN_EMAIL;
+
+  React.useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [initialTab, open]);
+
+  if (!open) return null;
+
+  const verifyAndSave = async (providerId: ApiKeyProviderId) => {
+    const rawKey = (draftKeys[providerId] || '').trim();
+    if (!rawKey) {
+      setFeedback((prev) => ({
+        ...prev,
+        [providerId]: { kind: 'error', text: 'Cole sua chave de API antes de verificar.' },
+      }));
+      return;
+    }
+
+    setBusyProvider(providerId);
+    setFeedback((prev) => ({ ...prev, [providerId]: undefined }));
+
+    try {
+      const res = await fetch('/api/providers/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId, apiKey: rawKey }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        verifiedReal?: boolean;
+        isFake?: boolean;
+        items?: Array<ProviderModelItem | ProviderVoiceItem>;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFeedback((prev) => ({
+          ...prev,
+          [providerId]: {
+            kind: 'error',
+            text: data.error || 'Esta chave de API é falsa ou inválida.',
+          },
+        }));
+        return;
+      }
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      await onSaveApiKey(providerId, rawKey, items);
+      setDraftKeys((prev) => ({ ...prev, [providerId]: '' }));
+      setFeedback((prev) => ({
+        ...prev,
+        [providerId]: {
+          kind: 'ok',
+          text: `Chave real verificada e salva na conta! (${items.length} ${
+            providerId === 'cartesia' || providerId === 'elevenlabs' || providerId === 'gemini_voice'
+              ? 'vozes liberadas'
+              : 'modelos disponíveis'
+          })`,
+        },
+      }));
+
+      if (
+        (providerId === 'cartesia' || providerId === 'elevenlabs' || providerId === 'gemini_voice') &&
+        items.length > 0
+      ) {
+        const first = items[0] as ProviderVoiceItem;
+        await onUpdateProfile({
+          voiceProvider: providerId,
+          voiceId: first.id,
+          voiceName: first.name,
+        });
+      }
+    } catch (err) {
+      setFeedback((prev) => ({
+        ...prev,
+        [providerId]: {
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Falha na verificação.',
+        },
+      }));
+    } finally {
+      setBusyProvider(null);
+    }
+  };
+
+  const removeKey = async (providerId: ApiKeyProviderId) => {
+    setBusyProvider(providerId);
+    try {
+      await onRemoveApiKey(providerId);
+      setFeedback((prev) => ({
+        ...prev,
+        [providerId]: { kind: 'ok', text: 'Chave removida da conta.' },
+      }));
+      if (profile.activeProvider === providerId) {
+        await onUpdateProfile({
+          activeProvider: 'free_gemini',
+          activeModel: 'gemini-helium',
+          activeModelHasVision: true,
+        });
+      }
+      if (profile.voiceProvider === providerId) {
+        await onUpdateProfile({
+          voiceProvider: 'browser',
+          voiceId: '',
+          voiceName: 'Voz do navegador',
+        });
+      }
+    } finally {
+      setBusyProvider(null);
+    }
+  };
+
+  const renderApiKeyCard = (meta: ProviderCatalogMeta, isChat: boolean) => {
+    const saved = apiKeys[meta.id];
+    const draft = draftKeys[meta.id] || '';
+    const isBusy = busyProvider === meta.id;
+    const msg = feedback[meta.id];
+    const models = (saved?.items || []) as ProviderModelItem[];
+    const savedVoices = (saved?.items || []) as ProviderVoiceItem[];
+    const voices =
+      meta.id === 'elevenlabs'
+        ? savedVoices.length >= 6
+          ? savedVoices.slice(0, 6)
+          : ELEVENLABS_CURATED_VOICES
+        : meta.id === 'gemini_voice'
+          ? GEMINI_TTS_VOICES
+          : savedVoices;
+
+    return (
+      <div key={meta.id} className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="font-display text-sm font-semibold text-white">{meta.name}</h3>
+              <span className="text-xs text-[#7E8794]">· {meta.company}</span>
+            </div>
+            <p className="mt-1 text-xs text-[#8E96A4]">{meta.description}</p>
+          </div>
+          <a
+            href={meta.getApiUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#30343E] bg-[#1C1E24] px-3 py-1.5 text-xs font-medium text-[#E4E7EC] transition-colors hover:border-[#454B58] hover:bg-[#252830] hover:text-white whitespace-nowrap shrink-0"
+          >
+            <span>Get API</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        </div>
+
+        {saved ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#262932] bg-[#0F1012] px-3 py-2">
+            <div className="flex items-center gap-2">
+              <Check className="h-4 w-4 text-[#4ADE80]" />
+              <span className="font-mono text-xs text-[#D0D5DD]">{saved.maskedKey}</span>
+              <span className="text-xs text-[#4ADE80]">· chave real verificada</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void removeKey(meta.id)}
+              disabled={isBusy}
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#E53935]/15 disabled:opacity-50"
+            >
+              {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+              <span>Remover</span>
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <div className="relative flex-1">
+              <input
+                type={showKey[meta.id] ? 'text' : 'password'}
+                value={draft}
+                onChange={(e) => setDraftKeys((prev) => ({ ...prev, [meta.id]: e.target.value }))}
+                placeholder={meta.keyPlaceholder}
+                className="w-full rounded-lg border border-[#2A2D35] bg-[#0F1012] py-2 pl-3 pr-9 font-mono text-xs text-[#F2F3F5] placeholder-[#565E6B] focus:border-[#4A505E]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((prev) => ({ ...prev, [meta.id]: !prev[meta.id] }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6E7785] hover:text-[#D0D5DD]"
+                aria-label="Mostrar ou ocultar chave"
+              >
+                {showKey[meta.id] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void verifyAndSave(meta.id)}
+              disabled={isBusy}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E53935] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              <span>Verificar e salvar</span>
+            </button>
+          </div>
+        )}
+
+        {msg && (
+          <p className={`mt-2 text-xs ${msg.kind === 'ok' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}`}>
+            {msg.text}
+          </p>
+        )}
+
+        {saved && isChat && models.length > 0 && (
+          <div className="mt-3 border-t border-[#22252C] pt-3">
+            <label className="mb-1.5 block text-xs font-medium text-[#A4ACB8]">
+              Escolha o modelo ({models.length} disponíveis nessa chave)
+            </label>
+            <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+              {models.map((m) => {
+                const isSelected =
+                  profile.activeProvider === meta.id && profile.activeModel === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() =>
+                      void onUpdateProfile({
+                        activeProvider: meta.id as ChatProviderId,
+                        activeModel: m.id,
+                        activeModelHasVision: Boolean(m.hasVision),
+                      })
+                    }
+                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                      isSelected
+                        ? 'border-[#E53935]/70 bg-[#E53935]/12 text-white'
+                        : 'border-[#23262E] bg-[#0F1012] text-[#C8CDD6] hover:border-[#353944] hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate pr-2 font-mono">{m.name || m.id}</span>
+                    <span className="shrink-0 text-[11px] text-[#8E96A4]">
+                      {m.hasVision ? 'Com visão' : 'Sem visão'}
+                      {isSelected ? ' · Ativo' : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {saved && !isChat && (
+          <div className="mt-3 border-t border-[#22252C] pt-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-medium text-[#A4ACB8]">
+                {meta.id === 'elevenlabs'
+                  ? '6 vozes selecionadas (3 masculinas grossas e 3 femininas)'
+                  : meta.id === 'gemini_voice'
+                    ? '3 vozes Gemini liberadas pela sua chave real'
+                    : 'Selecione a voz para o modo ligação'}
+              </span>
+              <button
+                type="button"
+                disabled={testingVoice}
+                onClick={async () => {
+                  setTestingVoice(true);
+                  const selectedVoiceId =
+                    profile.voiceProvider === meta.id ? profile.voiceId : voices[0]?.id || '';
+                  await speakText({
+                    text: 'Estou pronto para ajudar o senhor no Vortex Code.',
+                    provider: meta.id as VoiceProviderId,
+                    apiKey: saved.apiKey,
+                    voiceId: selectedVoiceId,
+                    onEnd: () => setTestingVoice(false),
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#30343E] bg-[#1C1E24] px-2.5 py-1 text-xs text-[#E4E7EC] hover:bg-[#262932]"
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                <span>{testingVoice ? 'Falando...' : 'Testar voz'}</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {voices.map((v) => {
+                const isSelected = profile.voiceProvider === meta.id && profile.voiceId === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() =>
+                      void onUpdateProfile({
+                        voiceProvider: meta.id as VoiceProviderId,
+                        voiceId: v.id,
+                        voiceName: v.name,
+                      })
+                    }
+                    className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                      isSelected
+                        ? 'border-[#E53935]/70 bg-[#E53935]/12 text-white'
+                        : 'border-[#23262E] bg-[#0F1012] text-[#C8CDD6] hover:border-[#353944]'
+                    }`}
+                  >
+                    <span className="font-medium text-white">
+                      {v.name} {isSelected ? '· Ativa' : ''}
+                    </span>
+                    <span className="text-[11px] text-[#8E96A4]">
+                      {v.description || 'Voz verificada'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const tabs: Array<{ id: SettingsTabId; label: string; icon: React.ReactNode }> = [
+    { id: 'free', label: 'Modelos gratuitos', icon: <Check className="h-4 w-4" /> },
+    { id: 'paid', label: 'Modelos pagos', icon: <ShieldCheck className="h-4 w-4" /> },
+    { id: 'voice', label: 'Voz', icon: <Mic className="h-4 w-4" /> },
+    { id: 'cursors', label: 'Cursores (15)', icon: <MousePointer2 className="h-4 w-4" /> },
+    { id: 'system', label: 'Sistema & Painel', icon: <Monitor className="h-4 w-4" /> },
+    { id: 'extension', label: 'Extensão', icon: <Puzzle className="h-4 w-4" /> },
+    { id: 'windows', label: 'Build Windows', icon: <Package className="h-4 w-4" /> },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: <Shield className="h-4 w-4 text-[#E53935]" /> }] : []),
+  ];
+
+  const activeVoiceMeta = VOICE_PROVIDERS.find((v) => v.id === voiceSubTab) || VOICE_PROVIDERS[0];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="flex h-[86vh] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border border-[#2C3038] bg-[#16171A] shadow-2xl md:flex-row">
+        <aside className="flex w-full shrink-0 flex-row gap-1 overflow-x-auto border-b border-[#252830] bg-[#111215] p-3 md:w-[224px] md:flex-col md:overflow-x-visible md:border-b-0 md:border-r">
+          <div className="mb-2 hidden px-2.5 pt-1 md:block">
+            <h2 className="font-display text-sm font-semibold text-white">Configurações</h2>
+            <p className="mt-0.5 text-xs text-[#7E8794]">Vortex Code</p>
+          </div>
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 md:w-full ${
+                tab === t.id
+                  ? 'bg-[#22252C] text-white'
+                  : 'text-[#8C94A0] hover:bg-[#191B21] hover:text-[#D8DCE3]'
+              }`}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex items-center justify-between border-b border-[#252830] px-6 py-4">
+            <div>
+              <h3 className="font-display text-base font-semibold text-white">
+                {tabs.find((t) => t.id === tab)?.label}
+              </h3>
+              <p className="text-xs text-[#8E96A4]">
+                Todas as configurações e chaves ficam salvas na sua conta Firebase.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-2 text-[#8C94A0] transition-colors hover:bg-[#23262E] hover:text-white"
+              aria-label="Fechar configurações"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 space-y-4 overflow-y-auto p-6">
+            {tab === 'free' && (
+              <>
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-[#A4ACB8]">
+                    Modelos gratuitos prontos para usar agora (otimizados para resposta rápida)
+                  </p>
+                  {BUILTIN_FREE_MODELS.map((m) => {
+                    const isSelected =
+                      profile.activeProvider === m.provider && profile.activeModel === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          void onUpdateProfile({
+                            activeProvider: m.provider,
+                            activeModel: m.id,
+                            activeModelHasVision: m.hasVision,
+                          })
+                        }
+                        className={`flex w-full items-center justify-between rounded-xl border p-4 text-left transition-colors ${
+                          isSelected
+                            ? 'border-[#E53935]/70 bg-[#E53935]/10'
+                            : 'border-[#272A32] bg-[#131417] hover:border-[#373B46]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-display text-sm font-semibold text-white">
+                              {m.name}
+                            </span>
+                            <span className="text-xs text-[#8E96A4]">
+                              · {m.hasVision ? 'Com visão' : 'Sem visão'}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-[#8C94A0]">{m.note}</p>
+                        </div>
+                        <span className="text-xs font-medium text-[#E4E7EC]">
+                          {isSelected ? 'Selecionado' : 'Usar'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="pt-2">
+                  <p className="mb-2 text-xs font-medium text-[#A4ACB8]">
+                    Chave opcional OpenRouter (modelos :free da comunidade)
+                  </p>
+                  {FREE_PROVIDER_KEYS.map((meta) => renderApiKeyCard(meta, true))}
+                </div>
+              </>
+            )}
+
+            {tab === 'paid' && (
+              <div className="space-y-4">
+                {PAID_CHAT_PROVIDERS.map((meta) => renderApiKeyCard(meta, true))}
+              </div>
+            )}
+
+            {tab === 'voice' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-1 rounded-lg bg-[#0F1012] p-1">
+                  {VOICE_PROVIDERS.map((vp) => (
+                    <button
+                      key={vp.id}
+                      type="button"
+                      onClick={() => setVoiceSubTab(vp.id)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        voiceSubTab === vp.id
+                          ? 'bg-[#22252C] text-white'
+                          : 'text-[#8C94A0] hover:text-[#DCE0E8]'
+                      }`}
+                    >
+                      {vp.id === 'gemini_voice' ? 'Gemini (HTTP)' : vp.name}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateProfile({
+                        voiceProvider: 'browser',
+                        voiceId: '',
+                        voiceName: 'Voz do navegador',
+                      })
+                    }
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      profile.voiceProvider === 'browser'
+                        ? 'bg-[#2E323C] text-white'
+                        : 'text-[#8C94A0] hover:text-[#DCE0E8]'
+                    }`}
+                  >
+                    Voz local {profile.voiceProvider === 'browser' ? '· Ativa' : ''}
+                  </button>
+                </div>
+
+                {renderApiKeyCard(activeVoiceMeta, false)}
+              </div>
+            )}
+
+            {tab === 'cursors' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div>
+                    <h4 className="font-display text-sm font-semibold text-white">
+                      Aplicar cursor no Windows também
+                    </h4>
+                    <p className="mt-1 text-xs text-[#8E96A4]">
+                      Quando ativado no aplicativo desktop (.exe), o cursor escolhido é salvo
+                      permanentemente no seu Windows até você trocar ou restaurar o padrão.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onApplyCursor(
+                          profile.cursorId || 'vortex_crimson',
+                          !profile.cursorOnWindows
+                        )
+                      }
+                      className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        profile.cursorOnWindows
+                          ? 'bg-[#E53935] text-white'
+                          : 'border border-[#323640] bg-[#1E2026] text-[#DCE0E8] hover:bg-[#272A32]'
+                      }`}
+                    >
+                      {profile.cursorOnWindows ? 'Ativo no PC também' : 'Usar no meu PC também'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onRestoreWindowsCursor()}
+                      className="rounded-lg border border-[#2E323A] bg-[#181A1F] px-3 py-2 text-xs text-[#9AA2AE] hover:text-white whitespace-nowrap shrink-0"
+                    >
+                      Restaurar padrão
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                  {VORTEX_CURSORS.map((cur) => {
+                    const selected = (profile.cursorId || 'default') === cur.id;
+                    return (
+                      <button
+                        key={cur.id}
+                        type="button"
+                        onClick={() => void onApplyCursor(cur.id, Boolean(profile.cursorOnWindows))}
+                        className={`flex flex-col items-center gap-2 rounded-xl border p-3.5 text-center transition-colors ${
+                          selected
+                            ? 'border-[#E53935]/80 bg-[#E53935]/12 text-white'
+                            : 'border-[#272A32] bg-[#131417] text-[#C8CDD6] hover:border-[#3A3F4B] hover:text-white'
+                        }`}
+                      >
+                        <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-[#252830] bg-[#0F1012]">
+                          {cur.svg ? (
+                            <img
+                              src={svgToDataUrl(cur.svg)}
+                              alt={cur.name}
+                              className="h-8 w-8"
+                            />
+                          ) : (
+                            <MousePointer2 className="h-6 w-6 text-[#9AA2AE]" />
+                          )}
+                        </div>
+                        <div>
+                          <p className="text-xs font-medium">{cur.name}</p>
+                          <p className="text-[10.5px] text-[#7E8794]">{cur.styleNote}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {tab === 'system' && (
+              <div className="space-y-5">
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <h4 className="font-display text-sm font-semibold text-white">
+                        Painel flutuante (Microfone + Tela ao Vivo)
+                      </h4>
+                      <p className="mt-1 text-xs text-[#8E96A4]">
+                        Quando o modelo tem visão, clicar na câmera deixa ela VERDE e a IA passa a
+                        enxergar sua tela ao vivo. Modelos sem visão bloqueiam a câmera
+                        automaticamente.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdateProfile({
+                          floatingPanelEnabled: !profile.floatingPanelEnabled,
+                        })
+                      }
+                      className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        profile.floatingPanelEnabled
+                          ? 'bg-[#E53935] text-white hover:bg-[#DC2626]'
+                          : 'border border-[#323640] bg-[#1E2026] text-[#D0D5DD] hover:bg-[#272A32]'
+                      }`}
+                    >
+                      {profile.floatingPanelEnabled ? 'Ativado' : 'Ativar'}
+                    </button>
+                  </div>
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onResetFloatingPos('top')}
+                      className="rounded-md border border-[#2E323A] bg-[#1B1D23] px-3 py-1.5 text-xs text-[#C8CDD6] hover:bg-[#252830] hover:text-white"
+                    >
+                      Posicionar no topo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResetFloatingPos('center')}
+                      className="rounded-md border border-[#2E323A] bg-[#1B1D23] px-3 py-1.5 text-xs text-[#C8CDD6] hover:bg-[#252830] hover:text-white"
+                    >
+                      Posicionar no meio
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <h4 className="font-display text-sm font-semibold text-white">
+                        Rodar em segundo plano (Windows)
+                      </h4>
+                      <p className="mt-1 text-xs text-[#8E96A4]">
+                        Ao fechar a janela no aplicativo (.exe), o Vortex Code continua ativo na
+                        bandeja do sistema com atalho global Ctrl+Shift+V.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdateProfile({ runInBackground: !profile.runInBackground })
+                      }
+                      className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        profile.runInBackground
+                          ? 'bg-[#F2F3F5] text-[#0F1012] hover:bg-white'
+                          : 'border border-[#323640] bg-[#1E2026] text-[#D0D5DD] hover:bg-[#272A32]'
+                      }`}
+                    >
+                      {profile.runInBackground ? 'Ativado' : 'Desativado'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <h4 className="font-display text-sm font-semibold text-white">
+                    Permissões permanentes ("Permitir para sempre")
+                  </h4>
+                  {permissions.length === 0 ? (
+                    <p className="mt-2 text-xs text-[#7E8794]">
+                      Nenhuma permissão permanente salva ainda.
+                    </p>
+                  ) : (
+                    <div className="mt-3 divide-y divide-[#22252C]">
+                      {permissions.map((perm) => (
+                        <div
+                          key={perm.actionKey}
+                          className="flex items-center justify-between py-2.5 text-xs"
+                        >
+                          <div>
+                            <p className="font-medium text-[#E4E7EC]">
+                              {ACTION_LABELS[perm.actionKey] || perm.label}
+                            </p>
+                            <p className="text-[#7E8794]">
+                              Não pergunta novamente até você revogar
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void onRevokePermission(perm.actionKey)}
+                            className="rounded-md border border-[#3A2224] bg-[#1A1214] px-2.5 py-1 text-xs text-[#FCA5A5] hover:bg-[#271619]"
+                          >
+                            Revogar
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'extension' && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h4 className="font-display text-base font-semibold text-white">
+                        Vortex Code Bridge v{EXTENSION_VERSION}
+                      </h4>
+                      <p className="mt-1 text-xs text-[#8E96A4]">
+                        Compatível com <strong className="text-white">Opera GX</strong>, Google
+                        Chrome, Microsoft Edge e Brave. Mostra “Conectado com o Vortex Code!” ao
+                        abrir o popup.
+                      </p>
+                      <p className="mt-2 text-xs text-[#B0B7C3]">
+                        Status:{' '}
+                        <span className={extensionConnected ? 'text-[#4ADE80]' : 'text-[#FCA5A5]'}>
+                          {extensionConnected
+                            ? 'Conectado com o aplicativo desktop'
+                            : 'Aguardando aplicativo desktop (.exe) e extensão instalada'}
+                        </span>
+                      </p>
+                    </div>
+                    <a
+                      href="/api/extension/download"
+                      download={`vortex-code-extension-v${EXTENSION_VERSION}.zip`}
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] whitespace-nowrap shrink-0"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>Baixar v{EXTENSION_VERSION} (.zip)</span>
+                    </a>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-5 text-xs leading-relaxed text-[#A4ACB8]">
+                  <h5 className="mb-2 font-display text-sm font-semibold text-white">
+                    Como instalar no Opera GX, Chrome ou Edge
+                  </h5>
+                  <ol className="list-decimal space-y-1.5 pl-4">
+                    <li>Baixe e extraia o ZIP em uma pasta fixa no seu computador.</li>
+                    <li>
+                      Abra <code className="font-mono text-[#E4E7EC]">opera://extensions</code>{' '}
+                      (Opera GX),{' '}
+                      <code className="font-mono text-[#E4E7EC]">chrome://extensions</code> (Chrome)
+                      ou <code className="font-mono text-[#E4E7EC]">edge://extensions</code> (Edge).
+                    </li>
+                    <li>Ative o “Modo do desenvolvedor”.</li>
+                    <li>Clique em “Carregar sem compactação” e escolha a pasta extraída.</li>
+                  </ol>
+                </div>
+              </div>
+            )}
+
+            {tab === 'windows' && (
+              <div className="rounded-xl border border-[#272A32] bg-[#131417] p-5 text-xs leading-relaxed text-[#A4ACB8]">
+                <h4 className="font-display text-base font-semibold text-white">
+                  Compilação automática Windows (.exe) no GitHub
+                </h4>
+                <p className="mt-1.5">
+                  O workflow <code className="font-mono text-[#E4E7EC]">.github/workflows/build-windows.yml</code>{' '}
+                  compila automaticamente o instalador NSIS e o executável portátil com suporte a
+                  PowerShell, abrir/fechar apps, Spotify desktop, cursor permanente no Windows, tela
+                  ao vivo e ponte da extensão v{EXTENSION_VERSION}.
+                </p>
+              </div>
+            )}
+
+            {tab === 'admin' && isAdmin && <AdminPanel user={user} />}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

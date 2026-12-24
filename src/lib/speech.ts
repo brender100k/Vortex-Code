@@ -1,0 +1,461 @@
+import type { VoiceProviderId } from '../types/vortex';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0: SpeechRecognitionAlternativeLike;
+  isFinal: boolean;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex?: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+export function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+export function createSpeechRecognizer(handlers: {
+  onTranscript: (text: string, isFinal: boolean) => void;
+  onError?: (msg: string) => void;
+  onEnd?: () => void;
+  continuous?: boolean;
+}): SpeechRecognitionLike | null {
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) return null;
+
+  const rec = new Ctor();
+  rec.lang = 'pt-BR';
+  rec.continuous = handlers.continuous ?? true;
+  rec.interimResults = true;
+
+  rec.onresult = (event: SpeechRecognitionEventLike) => {
+    let combined = '';
+    let lastChunkFinal = false;
+    const total = event.results.length;
+    for (let i = 0; i < total; i++) {
+      const res = event.results[i];
+      if (res && res[0]) {
+        combined += (combined ? ' ' : '') + res[0].transcript.trim();
+        if (i === total - 1 && res.isFinal) {
+          lastChunkFinal = true;
+        }
+      }
+    }
+    const clean = combined.replace(/\s+/g, ' ').trim();
+    if (clean) {
+      handlers.onTranscript(clean, lastChunkFinal);
+    }
+  };
+
+  rec.onerror = (event) => {
+    const code = event?.error || 'erro';
+    if (code === 'no-speech' || code === 'aborted') return;
+    const messages: Record<string, string> = {
+      'not-allowed': 'Permissão de microfone negada no navegador.',
+      'audio-capture': 'Nenhum microfone detectado neste dispositivo.',
+      network: 'Erro de rede no reconhecimento de voz.',
+    };
+    handlers.onError?.(messages[code] || `Erro de voz: ${code}`);
+  };
+
+  rec.onend = () => {
+    handlers.onEnd?.();
+  };
+
+  return rec;
+}
+
+/**
+ * Strips markdown, code blocks, URLs, emojis, and spoken punctuation/symbols
+ * so TTS engines read ONLY natural spoken Portuguese words.
+ */
+export function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/<vortex_action>[\s\S]*?<\/vortex_action>/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' Enviei o bloco de código no chat, senhor. ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1 ')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/www\.\S+/gi, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F000}-\u{1F2FF}\u{FE0F}\u{200D}]/gu, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_#~>|\\]+/g, ' ')
+    .replace(/[•·▪▸►→←↑↓✓✔✕✖✗]+/g, ' ')
+    .replace(/[(){}[\]<>""''“”‘’«»]/g, ' ')
+    .replace(/\.{2,}/g, ', ')
+    .replace(/[:;!?—–]+/g, ', ')
+    .replace(/,\s*,+/g, ', ')
+    .replace(/\s*\n+\s*/g, ', ')
+    .replace(/\.+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[,\s]+|[,\s]+$/g, '')
+    .slice(0, 1200);
+}
+
+let activeAudioEl: HTMLAudioElement | null = null;
+let activeBlobUrl: string | null = null;
+let levelRafId: number | null = null;
+let activeAudioCtx: AudioContext | null = null;
+let synthPulseTimer: number | null = null;
+let activeAbortController: AbortController | null = null;
+let speechToken = 0;
+
+/**
+ * Unlocks audio output on user gesture (clicking "Ligar" or "Ouvir")
+ * so async TTS playback after API responses is never blocked by autoplay rules.
+ */
+export function unlockAudioOutput() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(0);
+      osc.stop(0.01);
+      ctx.resume().catch(() => {});
+      window.setTimeout(() => ctx.close().catch(() => {}), 80);
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function stopSpeaking() {
+  speechToken += 1;
+  if (activeAbortController) {
+    try {
+      activeAbortController.abort();
+    } catch {
+      // ignore
+    }
+    activeAbortController = null;
+  }
+  if (levelRafId !== null) {
+    cancelAnimationFrame(levelRafId);
+    levelRafId = null;
+  }
+  if (synthPulseTimer !== null) {
+    window.clearInterval(synthPulseTimer);
+    synthPulseTimer = null;
+  }
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.src = '';
+    } catch {
+      // ignore
+    }
+    activeAudioEl = null;
+  }
+  if (activeBlobUrl) {
+    try {
+      URL.revokeObjectURL(activeBlobUrl);
+    } catch {
+      // ignore
+    }
+    activeBlobUrl = null;
+  }
+  if (activeAudioCtx) {
+    activeAudioCtx.close().catch(() => {});
+    activeAudioCtx = null;
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType || 'audio/wav' });
+}
+
+export function speakWithBrowser(
+  text: string,
+  onAudioLevel?: (level: number) => void,
+  token?: number
+): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      resolve();
+      return;
+    }
+    const clean = cleanTextForSpeech(text);
+    if (!clean) {
+      resolve();
+      return;
+    }
+    if (token !== undefined && token !== speechToken) {
+      resolve();
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = 'pt-BR';
+    utter.rate = 1.08;
+    const voices = window.speechSynthesis.getVoices();
+    const ptVoice =
+      voices.find((v) => v.lang.toLowerCase().includes('pt-br')) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('pt'));
+    if (ptVoice) utter.voice = ptVoice;
+
+    if (onAudioLevel) {
+      let step = 0;
+      synthPulseTimer = window.setInterval(() => {
+        if (token !== undefined && token !== speechToken) return;
+        step += 0.45;
+        const level = 0.25 + Math.abs(Math.sin(step)) * 0.45 + Math.abs(Math.cos(step * 1.7)) * 0.25;
+        onAudioLevel(Math.min(1, level));
+      }, 65);
+    }
+
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      if (synthPulseTimer !== null) {
+        window.clearInterval(synthPulseTimer);
+        synthPulseTimer = null;
+      }
+      onAudioLevel?.(0);
+      resolve();
+    };
+    utter.onend = done;
+    utter.onerror = done;
+    try {
+      window.speechSynthesis.speak(utter);
+    } catch {
+      done();
+    }
+  });
+}
+
+export async function speakText(options: {
+  text: string;
+  provider: VoiceProviderId;
+  apiKey?: string;
+  voiceId?: string;
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: (err: string) => void;
+  onAudioLevel?: (level: number) => void;
+}): Promise<void> {
+  stopSpeaking();
+  const myToken = speechToken;
+  const { text, provider, apiKey, voiceId, onStart, onEnd, onError, onAudioLevel } = options;
+
+  const clean = cleanTextForSpeech(text);
+  if (!clean) {
+    onEnd?.();
+    return;
+  }
+
+  onStart?.();
+
+  if (provider === 'browser') {
+    await speakWithBrowser(clean, onAudioLevel, myToken);
+    if (myToken === speechToken) onEnd?.();
+    return;
+  }
+
+  const controller = new AbortController();
+  activeAbortController = controller;
+  const timeoutId = window.setTimeout(() => controller.abort(), 14000);
+
+  try {
+    const res = await fetch('/api/tts/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        provider,
+        apiKey: apiKey || '',
+        voiceId: voiceId || '',
+        text: clean,
+      }),
+    });
+    window.clearTimeout(timeoutId);
+
+    if (myToken !== speechToken) return;
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      mimeType?: string;
+      audioBase64?: string;
+      error?: string;
+    };
+
+    if (!res.ok || !data.ok || !data.audioBase64) {
+      onError?.(data.error || 'Falha na voz da API; falando com a voz local.');
+      await speakWithBrowser(clean, onAudioLevel, myToken);
+      if (myToken === speechToken) onEnd?.();
+      return;
+    }
+
+    const blob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
+    const blobUrl = URL.createObjectURL(blob);
+    activeBlobUrl = blobUrl;
+
+    const playedOk = await new Promise<boolean>((resolve) => {
+      if (myToken !== speechToken) {
+        resolve(true);
+        return;
+      }
+
+      const audio = new Audio(blobUrl);
+      audio.preload = 'auto';
+      audio.volume = 1;
+      activeAudioEl = audio;
+
+      let settled = false;
+      const cleanup = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (levelRafId !== null) {
+          cancelAnimationFrame(levelRafId);
+          levelRafId = null;
+        }
+        if (synthPulseTimer !== null) {
+          window.clearInterval(synthPulseTimer);
+          synthPulseTimer = null;
+        }
+        if (activeAudioCtx) {
+          activeAudioCtx.close().catch(() => {});
+          activeAudioCtx = null;
+        }
+        onAudioLevel?.(0);
+        if (activeAudioEl === audio) activeAudioEl = null;
+        if (activeBlobUrl === blobUrl) {
+          URL.revokeObjectURL(blobUrl);
+          activeBlobUrl = null;
+        }
+        resolve(ok);
+      };
+
+      audio.onended = () => cleanup(true);
+      audio.onerror = () => cleanup(false);
+
+      // Visual pulse fallback while checking real AudioContext state
+      let startVisualPulse = () => {
+        if (!onAudioLevel || synthPulseTimer !== null) return;
+        let step = 0;
+        synthPulseTimer = window.setInterval(() => {
+          if (myToken !== speechToken) return;
+          step += 0.42;
+          const level = 0.28 + Math.abs(Math.sin(step)) * 0.42 + Math.abs(Math.cos(step * 1.5)) * 0.22;
+          onAudioLevel(Math.min(1, level));
+        }, 65);
+      };
+
+      // Play first without trapping audio inside a suspended AudioContext!
+      audio
+        .play()
+        .then(() => {
+          if (!onAudioLevel || myToken !== speechToken) return;
+          try {
+            const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            if (!AudioCtx) {
+              startVisualPulse();
+              return;
+            }
+            const ctx = new AudioCtx();
+            // Only wire MediaElementSource when AudioContext is genuinely running (never mute playback!)
+            ctx
+              .resume()
+              .then(() => {
+                if (myToken !== speechToken || ctx.state !== 'running' || activeAudioEl !== audio) {
+                  ctx.close().catch(() => {});
+                  startVisualPulse();
+                  return;
+                }
+                try {
+                  activeAudioCtx = ctx;
+                  const src = ctx.createMediaElementSource(audio);
+                  const analyser = ctx.createAnalyser();
+                  analyser.fftSize = 256;
+                  src.connect(analyser);
+                  analyser.connect(ctx.destination);
+                  const buffer = new Uint8Array(analyser.frequencyBinCount);
+                  const tick = () => {
+                    if (activeAudioEl !== audio || myToken !== speechToken) return;
+                    analyser.getByteFrequencyData(buffer);
+                    let sum = 0;
+                    for (let i = 0; i < buffer.length; i++) sum += buffer[i];
+                    const avg = sum / buffer.length / 150;
+                    onAudioLevel(Math.min(1, avg));
+                    levelRafId = requestAnimationFrame(tick);
+                  };
+                  levelRafId = requestAnimationFrame(tick);
+                } catch {
+                  ctx.close().catch(() => {});
+                  startVisualPulse();
+                }
+              })
+              .catch(() => {
+                ctx.close().catch(() => {});
+                startVisualPulse();
+              });
+          } catch {
+            startVisualPulse();
+          }
+        })
+        .catch(() => {
+          cleanup(false);
+        });
+    });
+
+    if (!playedOk && myToken === speechToken) {
+      await speakWithBrowser(clean, onAudioLevel, myToken);
+    }
+
+    if (myToken === speechToken) onEnd?.();
+  } catch (err) {
+    window.clearTimeout(timeoutId);
+    if (myToken !== speechToken) return;
+    const msg =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'A voz externa demorou demais; falando com a voz local.'
+        : err instanceof Error
+          ? err.message
+          : 'Erro ao reproduzir áudio.';
+    onError?.(msg);
+    await speakWithBrowser(clean, onAudioLevel, myToken);
+    if (myToken === speechToken) onEnd?.();
+  } finally {
+    if (activeAbortController === controller) activeAbortController = null;
+  }
+}

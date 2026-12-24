@@ -1,0 +1,304 @@
+import type { VortexAction } from '../types/vortex';
+
+export interface ActionExecutionResult {
+  ok: boolean;
+  summary: string;
+  dataUrl?: string;
+}
+
+// Persistent Live Screen Sharing session (when floating camera is green!)
+let liveStream: MediaStream | null = null;
+let liveVideo: HTMLVideoElement | null = null;
+
+export function isLiveScreenActive(): boolean {
+  return Boolean(liveStream && liveStream.active);
+}
+
+export async function startLiveScreenShare(
+  onEnded?: () => void
+): Promise<{ ok: boolean; error?: string }> {
+  if (window.vortexDesktop?.isDesktop) {
+    // In Electron desktop, desktopCapturer grabs live frames on demand without prompting every time
+    return { ok: true };
+  }
+
+  stopLiveScreenShare();
+
+  try {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      return { ok: false, error: 'Compartilhamento de tela ao vivo não suportado neste navegador.' };
+    }
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: false,
+    });
+    const video = document.createElement('video');
+    video.srcObject = stream;
+    video.muted = true;
+    await video.play();
+    await new Promise((r) => setTimeout(r, 120));
+
+    stream.getVideoTracks().forEach((track) => {
+      track.addEventListener('ended', () => {
+        stopLiveScreenShare();
+        onEnded?.();
+      });
+    });
+
+    liveStream = stream;
+    liveVideo = video;
+    return { ok: true };
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.name === 'NotAllowedError'
+        ? 'Compartilhamento ao vivo cancelado pelo senhor.'
+        : 'Não foi possível iniciar a tela ao vivo.';
+    return { ok: false, error: msg };
+  }
+}
+
+export function stopLiveScreenShare() {
+  if (liveStream) {
+    liveStream.getTracks().forEach((t) => t.stop());
+    liveStream = null;
+  }
+  if (liveVideo) {
+    liveVideo.srcObject = null;
+    liveVideo = null;
+  }
+}
+
+export async function grabLiveScreenFrame(): Promise<{ ok: boolean; dataUrl?: string; base64?: string }> {
+  if (window.vortexDesktop?.isDesktop) {
+    const res = await window.vortexDesktop.captureScreen();
+    if (res.ok && res.dataUrl) {
+      return { ok: true, dataUrl: res.dataUrl, base64: res.dataUrl.split(',')[1] || '' };
+    }
+    return { ok: false };
+  }
+
+  if (!liveVideo || !liveStream || !liveStream.active) {
+    return { ok: false };
+  }
+
+  try {
+    const canvas = document.createElement('canvas');
+    const maxWidth = 1280;
+    const vw = liveVideo.videoWidth || 1280;
+    const vh = liveVideo.videoHeight || 720;
+    const scale = vw > maxWidth ? maxWidth / vw : 1;
+    canvas.width = Math.max(1, Math.round(vw * scale));
+    canvas.height = Math.max(1, Math.round(vh * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { ok: false };
+    ctx.drawImage(liveVideo, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    return { ok: true, dataUrl, base64: dataUrl.split(',')[1] || '' };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function captureScreenImage(): Promise<{
+  ok: boolean;
+  dataUrl?: string;
+  error?: string;
+}> {
+  if (isLiveScreenActive() || window.vortexDesktop?.isDesktop) {
+    const frame = await grabLiveScreenFrame();
+    if (frame.ok && frame.dataUrl) {
+      return { ok: true, dataUrl: frame.dataUrl };
+    }
+  }
+
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      return { ok: false, error: 'Captura de tela não suportada neste navegador.' };
+    }
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    const video = document.createElement('video');
+    video.srcObject = stream;
+    video.muted = true;
+    await video.play();
+    await new Promise((r) => setTimeout(r, 120));
+
+    const canvas = document.createElement('canvas');
+    const maxWidth = 1280;
+    const scale = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      stream.getTracks().forEach((t) => t.stop());
+      return { ok: false, error: 'Falha ao processar imagem.' };
+    }
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    stream.getTracks().forEach((t) => t.stop());
+    return { ok: true, dataUrl: canvas.toDataURL('image/jpeg', 0.85) };
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.name === 'NotAllowedError'
+        ? 'Captura de tela cancelada pelo senhor.'
+        : 'Não foi possível capturar a tela agora.';
+    return { ok: false, error: msg };
+  }
+}
+
+export async function executeVortexAction(action: VortexAction): Promise<ActionExecutionResult> {
+  const desktop = window.vortexDesktop;
+
+  const openUrl = async (url: string) => {
+    const safeUrl = /^(https?|spotify):\/\//i.test(url) || url.startsWith('spotify:') ? url : `https://${url}`;
+    if (desktop?.isDesktop) {
+      await desktop.openExternal(safeUrl);
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = safeUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  if (action.type === 'open_app') {
+    if (desktop?.isDesktop && desktop.openApp) {
+      const res = await desktop.openApp(action.payload);
+      return res.ok
+        ? { ok: true, summary: `Abri o aplicativo "${action.payload}", senhor.` }
+        : { ok: false, summary: res.error || `Não consegui abrir "${action.payload}".` };
+    }
+    return {
+      ok: true,
+      summary: `Autorizado, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\nStart-Process "${action.payload}"\n\`\`\``,
+    };
+  }
+
+  if (action.type === 'close_app') {
+    if (desktop?.isDesktop && desktop.closeApp) {
+      const res = await desktop.closeApp(action.payload);
+      return res.ok
+        ? { ok: true, summary: `Fechei "${action.payload}", senhor.` }
+        : { ok: false, summary: res.error || `Não consegui fechar "${action.payload}".` };
+    }
+    return {
+      ok: true,
+      summary: `Autorizado, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\nStop-Process -Name "${action.payload}" -Force\n\`\`\``,
+    };
+  }
+
+  if (action.type === 'open_url') {
+    await openUrl(action.payload);
+    return { ok: true, summary: `Abri ${action.payload} conforme solicitado, senhor.` };
+  }
+
+  if (action.type === 'youtube_play') {
+    const isUrl = /^https?:\/\//i.test(action.payload);
+    const url = isUrl
+      ? action.payload
+      : `https://www.youtube.com/results?search_query=${encodeURIComponent(action.payload)}`;
+
+    if (desktop?.isDesktop) {
+      const ext = await desktop.sendBrowserCommand({ type: 'youtube_play', query: action.payload });
+      if (ext.ok) {
+        return { ok: true, summary: `Enviei "${action.payload}" para o YouTube pela extensão, senhor.` };
+      }
+      await openUrl(url);
+      return { ok: true, summary: `Abri "${action.payload}" no YouTube, senhor.` };
+    }
+
+    await openUrl(url);
+    return { ok: true, summary: `Abri o YouTube buscando "${action.payload}", senhor.` };
+  }
+
+  if (action.type === 'spotify_play') {
+    const isUrl = /^https?:\/\//i.test(action.payload);
+    const spotifyAppUri = action.payload.startsWith('spotify:')
+      ? action.payload
+      : `spotify:search:${encodeURIComponent(action.payload)}`;
+    const webUrl = isUrl
+      ? action.payload
+      : `https://open.spotify.com/search/${encodeURIComponent(action.payload)}`;
+
+    if (desktop?.isDesktop) {
+      // Open directly inside Spotify desktop app on Windows!
+      await openUrl(spotifyAppUri);
+      return { ok: true, summary: `Abri "${action.payload}" direto no app Spotify, senhor.` };
+    }
+
+    await openUrl(webUrl);
+    return { ok: true, summary: `Abri "${action.payload}" no Spotify, senhor.` };
+  }
+
+  if (action.type === 'powershell') {
+    if (desktop?.isDesktop) {
+      const res = await desktop.runPowerShell(action.payload);
+      if (!res.ok) {
+        return { ok: false, summary: `PowerShell retornou erro: ${res.error || res.output || 'falha.'}` };
+      }
+      return {
+        ok: true,
+        summary: res.output
+          ? `Comando executado no PowerShell, senhor.\n\n\`\`\`text\n${res.output.slice(0, 3000)}\n\`\`\``
+          : 'Comando executado no PowerShell sem saída de texto, senhor.',
+      };
+    }
+
+    return {
+      ok: true,
+      summary: `Permissão concedida, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\n${action.payload}\n\`\`\``,
+    };
+  }
+
+  if (action.type === 'system_power') {
+    const mode = action.payload === 'restart' || action.payload === 'sleep' ? action.payload : 'shutdown';
+    if (desktop?.isDesktop) {
+      const res = await desktop.systemPower(mode);
+      return res.ok
+        ? { ok: true, summary: `Comando de energia (${mode}) enviado ao Windows, senhor.` }
+        : { ok: false, summary: res.error || 'Falha ao enviar comando de energia.' };
+    }
+    const psCmd =
+      mode === 'restart'
+        ? 'Restart-Computer -Force'
+        : mode === 'sleep'
+          ? 'rundll32.exe powrprof.dll,SetSuspendState 0,1,0'
+          : 'Stop-Computer -Force';
+    return {
+      ok: true,
+      summary: `Autorizado, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\n${psCmd}\n\`\`\``,
+    };
+  }
+
+  if (action.type === 'browser_control') {
+    if (desktop?.isDesktop) {
+      let parsed: Record<string, unknown> = { type: 'media_toggle' };
+      try {
+        parsed = JSON.parse(action.payload) as Record<string, unknown>;
+      } catch {
+        parsed = { type: 'open_url', url: action.payload };
+      }
+      const res = await desktop.sendBrowserCommand(parsed);
+      return {
+        ok: res.ok,
+        summary: res.ok
+          ? 'Comando enviado para a extensão do navegador, senhor.'
+          : res.message || 'Extensão não conectada ao Vortex Code desktop.',
+      };
+    }
+    return {
+      ok: true,
+      summary: 'Autorizado, senhor. Instale a extensão v1.1.0 no Opera GX, Chrome ou Edge e abra o Vortex Code desktop.',
+    };
+  }
+
+  if (action.type === 'screenshot') {
+    const cap = await captureScreenImage();
+    return cap.ok
+      ? { ok: true, summary: 'Tela capturada com sucesso, senhor.', dataUrl: cap.dataUrl }
+      : { ok: false, summary: cap.error || 'Falha ao capturar tela.' };
+  }
+
+  return { ok: false, summary: 'Tipo de ação desconhecido.' };
+}

@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Configuracoes privadas, preferencias de modelo, voz, cursor e painel flutuante do usuario Vortex Code.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "activeProvider": { "type": "string", "enum": ["free_gemini", "openrouter", "groq", "openai", "xai", "anthropic"] },
+        "activeModel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "activeModelHasVision": { "type": "boolean" },
+        "voiceProvider": { "type": "string", "enum": ["browser", "gemini_voice", "cartesia", "elevenlabs"] },
+        "voiceId": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "voiceName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "floatingPanelEnabled": { "type": "boolean" },
+        "floatingPanelX": { "type": "number" },
+        "floatingPanelY": { "type": "number" },
+        "runInBackground": { "type": "boolean" },
+        "cursorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "cursorOnWindows": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "displayName",
+        "activeProvider",
+        "activeModel",
+        "activeModelHasVision",
+        "voiceProvider",
+        "voiceId",
+        "voiceName",
+        "floatingPanelEnabled",
+        "floatingPanelX",
+        "floatingPanelY",
+        "runInBackground",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Configuracao global administrada pelo proprietario do Vortex Code.",
+      "type": "object",
+      "properties": {
+        "announcement": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "extensionVersion": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["announcement", "extensionVersion", "maintenanceMode", "updatedBy", "updatedAt"]
+    },
+    "ApiKeyRecord": {
+      "title": "ApiKeyRecord",
+      "description": "Chave de API salva pelo usuario para modelos ou vozes.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerId": { "type": "string", "enum": ["openai", "xai", "anthropic", "groq", "openrouter", "cartesia", "elevenlabs", "gemini_voice"] },
+        "apiKey": { "type": "string", "minLength": 4, "maxLength": 512 },
+        "maskedKey": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "items": { "type": "array", "description": "Lista limitada (max 80) de modelos ou vozes retornados na verificacao." },
+        "verified": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "providerId", "apiKey", "maskedKey", "items", "verified", "updatedAt"]
+    },
+    "PermissionRule": {
+      "title": "PermissionRule",
+      "description": "Regra de permissao permanente concedida pelo usuario (Permitir para sempre).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actionKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "decision": { "type": "string", "enum": ["always"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "actionKey", "label", "decision", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Conversa do usuario com o Vortex Code.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "provider": { "type": "string", "enum": ["free_gemini", "openrouter", "groq", "openai", "xai", "anthropic"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "model", "provider", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Mensagem individual dentro de uma conversa.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "minLength": 0, "maxLength": 32000 },
+        "hasAttachment": { "type": "boolean" },
+        "attachmentName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "actionStatus": { "type": "string", "enum": ["none", "pending", "allowed_once", "allowed_always", "denied", "executed", "failed"] },
+        "actionType": { "type": "string", "minLength": 0, "maxLength": 48 },
+        "actionTitle": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "actionPayload": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "role",
+        "content",
+        "hasAttachment",
+        "attachmentName",
+        "actionStatus",
+        "actionType",
+        "actionTitle",
+        "actionPayload",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Perfil e preferencias privadas do usuario autenticado."
+    },
+    "/systemConfig/{configId}": {
+      "schema": { "$ref": "SystemConfig" },
+      "description": "Configuracao global gerenciada pelo administrador."
+    },
+    "/users/{userId}/apiKeys/{providerId}": {
+      "schema": { "$ref": "ApiKeyRecord" },
+      "description": "Chaves de API de provedores de modelo e voz pertencentes ao usuario."
+    },
+    "/users/{userId}/permissions/{actionKey}": {
+      "schema": { "$ref": "PermissionRule" },
+      "description": "Regras de permissao permanente aprovadas pelo usuario."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "Conversation" },
+      "description": "Conversas do chat principal."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "Message" },
+      "description": "Mensagens pertencentes a uma conversa especifica."
+    }
+  }
+}

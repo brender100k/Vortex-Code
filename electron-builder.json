@@ -1,0 +1,30 @@
+{
+  "appId": "com.vortexcode.desktop",
+  "productName": "Vortex Code",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json",
+    "firebase-applet-config.json"
+  ],
+  "win": {
+    "target": [
+      { "target": "nsis", "arch": ["x64"] },
+      { "target": "portable", "arch": ["x64"] }
+    ],
+    "artifactName": "Vortex-Code-${version}-${arch}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Vortex Code"
+  },
+  "portable": {
+    "artifactName": "Vortex-Code-Portable-${version}.exe"
+  }
+}
