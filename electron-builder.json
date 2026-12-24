@@ -1,6 +1,7 @@
 {
   "appId": "com.vortexcode.desktop",
   "productName": "Vortex Code",
+  "npmRebuild": false,
   "directories": {
     "output": "release"
   },
@@ -8,14 +9,17 @@
     "dist/**/*",
     "electron/**/*",
     "package.json",
-    "firebase-applet-config.json"
+    "firebase-applet-config.json",
+    "node_modules/ws/**/*",
+    "node_modules/jszip/**/*"
   ],
   "win": {
     "target": [
       { "target": "nsis", "arch": ["x64"] },
       { "target": "portable", "arch": ["x64"] }
     ],
-    "artifactName": "Vortex-Code-${version}-${arch}.${ext}"
+    "artifactName": "Vortex-Code-${version}-${arch}.${ext}",
+    "signAndEditExecutable": false
   },
   "nsis": {
     "oneClick": false,

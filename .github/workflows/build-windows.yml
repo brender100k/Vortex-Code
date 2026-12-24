@@ -21,19 +21,20 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      - name: Install dependencies
+      - name: Install project dependencies
         run: npm install --legacy-peer-deps
 
       - name: Install Electron & electron-builder for Windows packaging
-        run: npm install --no-save electron electron-builder
+        run: npm install --save-dev --legacy-peer-deps electron electron-builder
 
-      - name: Build web frontend (Vite)
+      - name: Build frontend (Vite)
         run: npm run build
 
-      - name: Compile Windows installers (.exe NSIS + Portable)
-        run: npx electron-builder --win --config electron-builder.json --publish never
+      - name: Compile Windows executables (.exe NSIS + Portable)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --win --x64 --config electron-builder.json --publish never
 
       - name: Upload Windows executable artifacts
         uses: actions/upload-artifact@v4
