@@ -8,6 +8,7 @@ import {
   Copy,
   FileText,
   Globe,
+  History,
   Loader2,
   Lock,
   LogOut,
@@ -64,11 +65,14 @@ import {
 import {
   ACTION_LABELS,
   ADMIN_EMAIL,
+  type ActionHistoryEntry,
+  type ActionSourceMeta,
   type ApiKeyProviderId,
   type ApiKeyRecord,
   type AttachmentPayload,
   type ChatMessage,
   type Conversation,
+  type DesktopExecutorActionType,
   type PermissionRule,
   type ProviderModelItem,
   type ProviderVoiceItem,
@@ -76,6 +80,7 @@ import {
   type UserProfile,
   type VortexAction,
 } from './types/vortex';
+import { ActionHistoryModal } from './components/ActionHistoryModal';
 import { AuthScreen, VortexLogoMark } from './components/AuthScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FloatingPanel } from './components/FloatingPanel';
@@ -157,7 +162,12 @@ function VortexWorkspace() {
     action: VortexAction;
     convId: string;
     messageId: string;
+    confirmationId?: string;
+    sourceMeta?: ActionSourceMeta;
   } | null>(null);
+  const [actionHistoryOpen, setActionHistoryOpen] = useState(false);
+  const [actionHistory, setActionHistory] = useState<ActionHistoryEntry[]>([]);
+  const [runningActionId, setRunningActionId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -171,6 +181,7 @@ function VortexWorkspace() {
   const messagesRef = useRef<ChatMessage[]>([]);
   const activeConvIdRef = useRef<string | null>(null);
   const skipNextLoadConvIdRef = useRef<string | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     aiCallMutedRef.current = aiCallMuted;
@@ -279,6 +290,28 @@ function VortexWorkspace() {
       .then((s) => setExtensionConnected(Boolean(s.connected)))
       .catch(() => {});
   }, [settingsOpen]);
+
+  useEffect(() => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !user) {
+      if (!user) setActionHistory([]);
+      return;
+    }
+    if (desktop.getActionHistory) {
+      desktop
+        .getActionHistory()
+        .then((list) => {
+          if (Array.isArray(list)) setActionHistory(list);
+        })
+        .catch(() => {});
+    }
+    if (desktop.onActionHistoryUpdate) {
+      return desktop.onActionHistoryUpdate((list) => {
+        if (Array.isArray(list)) setActionHistory(list);
+      });
+    }
+    return undefined;
+  }, [user]);
 
   useEffect(() => {
     if (!authReady || !user) {
@@ -529,6 +562,371 @@ function VortexWorkspace() {
     showToast('Câmera verde ativa! A IA agora vê sua tela ao vivo.');
   }, [liveScreenActive, profile.activeModelHasVision, showToast]);
 
+  const normalizeExecutorActionClient = useCallback((action: VortexAction): (VortexAction & { type: DesktopExecutorActionType }) | null => {
+    if (action.type === 'open_app') {
+      return {
+        ...action,
+        type: 'open_app',
+        payload: action.payload.trim(),
+      };
+    }
+    if (
+      action.type === 'lock_screen' ||
+      (action.type === 'system_power' && /lock|bloq/i.test(action.payload || ''))
+    ) {
+      return {
+        ...action,
+        type: 'lock_screen',
+        title: action.title || 'Bloquear tela do Windows',
+        payload: 'lock',
+      };
+    }
+    if (
+      action.type === 'shutdown' ||
+      (action.type === 'system_power' && /shutdown|deslig/i.test(action.payload || ''))
+    ) {
+      return {
+        ...action,
+        type: 'shutdown',
+        title: action.title || 'Desligar o PC',
+        payload: 'shutdown',
+      };
+    }
+    if (
+      action.type === 'restart' ||
+      (action.type === 'system_power' && /restart|reinici/i.test(action.payload || ''))
+    ) {
+      return {
+        ...action,
+        type: 'restart',
+        title: action.title || 'Reiniciar o PC',
+        payload: 'restart',
+      };
+    }
+    if (action.type === 'run_command' || action.type === 'powershell') {
+      return {
+        ...action,
+        type: 'run_command',
+        title: action.title || 'Executar comando PowerShell',
+        payload: action.payload.trim(),
+      };
+    }
+    return null;
+  }, []);
+
+  const stripLiveStreamingTokens = useCallback((raw: string): string => {
+    let s = raw
+      .replace(/<vortex_action\b[\s\S]*$/gi, '')
+      .replace(/<\/vortex_action>/gi, '')
+      .replace(/<\|(?:end|eot_id|im_end|start|assistant|begin_of_text)\|>/gi, '')
+      .replace(/<\/s>/gi, '');
+    const tailIdx = s.lastIndexOf('<');
+    if (tailIdx !== -1 && s.length - tailIdx < 20) {
+      const tail = s.slice(tailIdx).toLowerCase();
+      const prefixes = [
+        '<vortex_action>',
+        '</vortex_action>',
+        '<|end|>',
+        '<|eot_id|>',
+        '<|im_end|>',
+        '<|start|>',
+        '<|assistant|>',
+        '<|begin_of_text|>',
+      ];
+      if (prefixes.some((p) => p.startsWith(tail))) {
+        s = s.slice(0, tailIdx);
+      }
+    }
+    return s.trimEnd();
+  }, []);
+
+  const sendActionFeedbackToAi = useCallback(
+    async (
+      convId: string,
+      feedbackData: {
+        action: VortexAction;
+        statusLabel: string;
+        ok: boolean;
+        output?: string;
+        error?: string;
+        exitCode?: number | null;
+        durationMs?: number;
+      },
+      fallbackSummary: string
+    ) => {
+      if (!user) return;
+      const tempId = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+
+      const placeholder: ChatMessage = {
+        id: tempId,
+        ownerId: user.uid,
+        role: 'assistant',
+        content: '',
+        hasAttachment: false,
+        attachmentName: '',
+        actionStatus: 'none',
+        actionType: '',
+        actionTitle: '',
+        actionPayload: '',
+        streaming: true,
+        liveStatus: 'Reportando resultado para a IA...',
+        activityLog: ['Reportando resultado para a IA...'],
+      };
+      setMessages((prev) => [...prev, placeholder]);
+
+      const reportText = [
+        '[RESULTADO DA EXECUÇÃO NO PC]',
+        `Ação: ${feedbackData.action.type}`,
+        `Alvo/Comando: ${feedbackData.action.payload}`,
+        `Status: ${feedbackData.statusLabel}`,
+        feedbackData.exitCode !== undefined && feedbackData.exitCode !== null
+          ? `Código de saída: ${feedbackData.exitCode}`
+          : '',
+        typeof feedbackData.durationMs === 'number'
+          ? `Duração: ${feedbackData.durationMs}ms`
+          : '',
+        feedbackData.output ? `Saída:\n${feedbackData.output.slice(0, 3500)}` : '',
+        feedbackData.error ? `Erro:\n${feedbackData.error.slice(0, 1500)}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      let finalText = '';
+      try {
+        const activeKey =
+          profile.activeProvider === 'free_gemini'
+            ? apiKeys.gemini_voice?.apiKey || ''
+            : apiKeys[profile.activeProvider as ApiKeyProviderId]?.apiKey || '';
+
+        const recent = messagesRef.current
+          .filter((m) => !m.streaming)
+          .slice(-8)
+          .map((m) => ({ role: m.role, content: m.content }));
+
+        const res = await fetch('/api/ai/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            provider: profile.activeProvider,
+            model: profile.activeModel,
+            apiKey: activeKey,
+            voiceMode: false,
+            isActionFeedback: true,
+            messages: [...recent, { role: 'user', content: reportText }],
+          }),
+        });
+
+        if (res.ok && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let sepIdx: number;
+            while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+              const block = buffer.slice(0, sepIdx);
+              buffer = buffer.slice(sepIdx + 2);
+              let evName = 'message';
+              let dataRaw = '';
+              for (const line of block.split('\n')) {
+                if (line.startsWith('event:')) evName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataRaw += line.slice(5).trim();
+              }
+              if (!dataRaw) continue;
+              try {
+                const payload = JSON.parse(dataRaw) as Record<string, unknown>;
+                if (evName === 'delta' && typeof payload.text === 'string') {
+                  finalText += payload.text;
+                  const clean = stripLiveStreamingTokens(finalText);
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === tempId ? { ...m, content: clean } : m))
+                  );
+                } else if (evName === 'done' && typeof payload.text === 'string' && payload.text.trim()) {
+                  finalText = payload.text;
+                }
+              } catch {
+                // ignore malformed SSE block
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback cleanly to factual execution summary
+      } finally {
+        if (streamAbortRef.current === controller) streamAbortRef.current = null;
+      }
+
+      const contentToSave = stripLiveStreamingTokens(finalText) || fallbackSummary;
+      const savedMsg = await appendMessage(user.uid, convId, {
+        role: 'assistant',
+        content: contentToSave,
+        actionStatus: 'none',
+      });
+      setMessages((prev) => prev.map((m) => (m.id === tempId ? savedMsg : m)));
+    },
+    [apiKeys, profile.activeModel, profile.activeProvider, stripLiveStreamingTokens, user]
+  );
+
+  const runExecutorDesktopAction = useCallback(
+    async (
+      convId: string,
+      messageId: string,
+      action: VortexAction & { type: DesktopExecutorActionType },
+      options: { confirmationId?: string; confirmed?: boolean; sourceMeta?: ActionSourceMeta }
+    ) => {
+      if (!user) return;
+      const desktop = window.vortexDesktop;
+      if (!desktop?.isDesktop || !desktop.executeAction) {
+        const msg =
+          action.type === 'open_app'
+            ? `Ação desktop indisponível no navegador. Abra o Vortex Code instalado no Windows (.exe) para abrir "${action.payload}", senhor.`
+            : action.type === 'lock_screen'
+              ? 'Bloquear a tela funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.'
+              : action.type === 'shutdown'
+                ? 'Desligar o PC funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.'
+                : action.type === 'restart'
+                  ? 'Reiniciar o PC funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.'
+                  : 'Comandos PowerShell rodam somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.';
+        await updateMessageActionStatus(user.uid, convId, messageId, 'blocked');
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'blocked' } : m))
+        );
+        const infoMsg = await appendMessage(user.uid, convId, {
+          role: 'assistant',
+          content: msg,
+          actionStatus: 'none',
+        });
+        setMessages((prev) => [...prev, infoMsg]);
+        return;
+      }
+
+      await updateMessageActionStatus(user.uid, convId, messageId, 'running');
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'running' } : m))
+      );
+      setRunningActionId(options.confirmationId || 'pending');
+
+      try {
+        const execRes = await desktop.executeAction({
+          action,
+          confirmationId: options.confirmationId,
+          confirmed: options.confirmed,
+          sourceMeta: options.sourceMeta,
+        });
+
+        const finalStatus: ChatMessage['actionStatus'] = execRes.blocked
+          ? 'blocked'
+          : execRes.stopped
+            ? 'stopped'
+            : execRes.ok
+              ? 'executed'
+              : 'failed';
+
+        await updateMessageActionStatus(user.uid, convId, messageId, finalStatus);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, actionStatus: finalStatus } : m))
+        );
+
+        const statusLabel = execRes.blocked
+          ? 'bloqueado por segurança'
+          : execRes.stopped
+            ? 'interrompido pelo usuário'
+            : execRes.ok
+              ? 'sucesso'
+              : 'erro';
+
+        const fallbackSummary = execRes.blocked
+          ? execRes.error || 'Ação bloqueada por segurança, senhor.'
+          : execRes.stopped
+            ? 'Execução interrompida conforme solicitado, senhor.'
+            : execRes.ok
+              ? execRes.output
+                ? `Ação concluída com sucesso, senhor.\n\n\`\`\`text\n${execRes.output.slice(0, 3000)}\n\`\`\``
+                : `Ação **${action.title}** concluída com sucesso, senhor.`
+              : `A ação **${action.title}** falhou: ${execRes.error || 'erro desconhecido'}.`;
+
+        await sendActionFeedbackToAi(
+          convId,
+          {
+            action,
+            statusLabel,
+            ok: execRes.ok,
+            output: execRes.output,
+            error: execRes.error,
+            exitCode: execRes.exitCode,
+            durationMs: execRes.durationMs,
+          },
+          fallbackSummary
+        );
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : 'Erro ao executar ação no PC.';
+        await updateMessageActionStatus(user.uid, convId, messageId, 'failed');
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'failed' } : m))
+        );
+        const failMsg = await appendMessage(user.uid, convId, {
+          role: 'assistant',
+          content: `Não consegui executar **${action.title}**: ${errText}`,
+          actionStatus: 'none',
+        });
+        setMessages((prev) => [...prev, failMsg]);
+      } finally {
+        setRunningActionId(null);
+      }
+    },
+    [sendActionFeedbackToAi, user]
+  );
+
+  const handleStopEverything = useCallback(async () => {
+    let didStop = false;
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+      didStop = true;
+    }
+    const desktop = window.vortexDesktop;
+    if (desktop?.isDesktop && desktop.stopAction && runningActionId) {
+      try {
+        const res = await desktop.stopAction(runningActionId === 'pending' ? undefined : runningActionId);
+        if (res.stoppedCount > 0) didStop = true;
+      } catch {
+        // ignore
+      }
+    }
+    if (didStop) {
+      showToast('Execução interrompida, senhor.');
+    }
+  }, [runningActionId, showToast]);
+
+  const handleStopSingleAction = useCallback(
+    async (actionId: string) => {
+      const desktop = window.vortexDesktop;
+      if (!desktop?.isDesktop || !desktop.stopAction) return;
+      try {
+        await desktop.stopAction(actionId);
+        showToast('Comando interrompido, senhor.');
+      } catch {
+        showToast('Não foi possível interromper o comando.', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const handleClearActionHistory = useCallback(async () => {
+    const desktop = window.vortexDesktop;
+    if (desktop?.isDesktop && desktop.clearActionHistory) {
+      await desktop.clearActionHistory();
+    } else {
+      setActionHistory([]);
+    }
+    showToast('Histórico de ações limpo.');
+  }, [showToast]);
+
   const runActionAndRecord = useCallback(
     async (
       convId: string,
@@ -544,37 +942,67 @@ function VortexWorkspace() {
         prev.map((m) => (m.id === messageId ? { ...m, actionStatus: finalStatus } : m))
       );
 
-      const feedbackMsg = await appendMessage(user.uid, convId, {
-        role: 'assistant',
-        content: result.summary,
-        actionStatus: 'none',
-      });
-      setMessages((prev) => [...prev, feedbackMsg]);
+      await sendActionFeedbackToAi(
+        convId,
+        {
+          action,
+          statusLabel: result.ok ? 'sucesso' : 'erro',
+          ok: result.ok,
+          output: result.ok ? result.summary : '',
+          error: result.ok ? '' : result.summary,
+        },
+        result.summary
+      );
 
       if (statusTag === 'allowed_always') {
         showToast(`"${action.title}" salvo como Permitir para sempre.`);
       }
       return result;
     },
-    [showToast, user]
+    [sendActionFeedbackToAi, showToast, user]
   );
 
   const handlePermissionDecision = useCallback(
-    async (decision: 'always' | 'once' | 'deny') => {
+    async (decision: 'always' | 'once' | 'deny', reason?: string) => {
       if (!pendingPermission || !user) return;
-      const { action, convId, messageId } = pendingPermission;
+      const { action, convId, messageId, confirmationId, sourceMeta } = pendingPermission;
       setPendingPermission(null);
 
+      const normalized = normalizeExecutorActionClient(action);
+
       if (decision === 'deny') {
+        const cancelReason = reason || 'Cancelado pelo senhor.';
+        if (confirmationId && window.vortexDesktop?.cancelPendingAction) {
+          await window.vortexDesktop.cancelPendingAction(confirmationId, cancelReason);
+        }
         await updateMessageActionStatus(user.uid, convId, messageId, 'denied');
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'denied' } : m))
         );
-        const deniedMsg = await appendMessage(user.uid, convId, {
-          role: 'assistant',
-          content: `Entendido, senhor. Permissão negada para "${action.title}".`,
+        await sendActionFeedbackToAi(
+          convId,
+          {
+            action,
+            statusLabel: 'cancelado pelo usuário',
+            ok: false,
+            error: cancelReason,
+          },
+          `Entendido, senhor. ${cancelReason} (${action.title})`
+        );
+        return;
+      }
+
+      if (
+        normalized &&
+        (normalized.type === 'run_command' ||
+          normalized.type === 'shutdown' ||
+          normalized.type === 'restart')
+      ) {
+        await runExecutorDesktopAction(convId, messageId, normalized, {
+          confirmationId,
+          confirmed: true,
+          sourceMeta,
         });
-        setMessages((prev) => [...prev, deniedMsg]);
         return;
       }
 
@@ -595,7 +1023,14 @@ function VortexWorkspace() {
 
       await runActionAndRecord(convId, messageId, action, 'allowed_once');
     },
-    [pendingPermission, runActionAndRecord, user]
+    [
+      normalizeExecutorActionClient,
+      pendingPermission,
+      runActionAndRecord,
+      runExecutorDesktopAction,
+      sendActionFeedbackToAi,
+      user,
+    ]
   );
 
   const sendMessageCore = useCallback(
@@ -603,7 +1038,9 @@ function VortexWorkspace() {
       if (!user || sendingRef.current) return;
       const isVoiceMode = Boolean(options?.voiceMode);
       const text = rawText.trim();
-      let currentAttachment = isVoiceMode ? null : attachment;
+      const uploadedAttachment = isVoiceMode ? null : attachment;
+      let currentAttachment = uploadedAttachment;
+      const hasUploadedFile = Boolean(uploadedAttachment);
 
       if (!text && !currentAttachment && !(liveScreenRef.current && profile.activeModelHasVision)) {
         return;
@@ -612,6 +1049,8 @@ function VortexWorkspace() {
       // Lock synchronously BEFORE any await to prevent double-submit / double API calls!
       sendingRef.current = true;
       setSending(true);
+      const abortController = new AbortController();
+      streamAbortRef.current = abortController;
       if (!isVoiceMode) {
         setInput('');
         setAttachment(null);
@@ -690,7 +1129,7 @@ function VortexWorkspace() {
 
         const activeKey =
           profile.activeProvider === 'free_gemini'
-            ? ''
+            ? apiKeys.gemini_voice?.apiKey || ''
             : apiKeys[profile.activeProvider as ApiKeyProviderId]?.apiKey || '';
 
         // Persist conversation + user message in PARALLEL with starting the AI stream (huge speed boost!)
@@ -730,6 +1169,7 @@ function VortexWorkspace() {
         const res = await fetch('/api/ai/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: abortController.signal,
           body: JSON.stringify({
             provider: profile.activeProvider,
             model: profile.activeModel,
@@ -762,6 +1202,7 @@ function VortexWorkspace() {
         let finalSources: Array<{ url: string; title?: string }> = [];
         let finalActivityLog: string[] = placeholderMsg.activityLog ? [...placeholderMsg.activityLog] : [];
         let finalAction: VortexAction | null = null;
+        let finalSourceMeta: ActionSourceMeta = { tainted: false, reasons: [] };
         let streamError = '';
 
         const updatePlaceholder = (patch: Partial<ChatMessage>) => {
@@ -809,8 +1250,9 @@ function VortexWorkspace() {
               const chunk = String(payload.text || '');
               if (chunk) {
                 streamedText += chunk;
-                if (isVoiceMode) setLastSpokenReply(streamedText);
-                updatePlaceholder({ content: streamedText });
+                const displayClean = stripLiveStreamingTokens(streamedText);
+                if (isVoiceMode) setLastSpokenReply(displayClean);
+                updatePlaceholder({ content: displayClean });
               }
             } else if (eventName === 'sources') {
               const srcs = Array.isArray(payload.sources)
@@ -828,6 +1270,13 @@ function VortexWorkspace() {
               }
               if (payload.action) {
                 finalAction = payload.action as VortexAction;
+              }
+              if (payload.sourceMeta && typeof payload.sourceMeta === 'object') {
+                const sm = payload.sourceMeta as { tainted?: boolean; reasons?: unknown };
+                finalSourceMeta = {
+                  tainted: Boolean(sm.tainted),
+                  reasons: Array.isArray(sm.reasons) ? sm.reasons.map(String) : [],
+                };
               }
               if (Array.isArray(payload.sources)) {
                 finalSources = payload.sources as Array<{ url: string; title?: string }>;
@@ -924,24 +1373,135 @@ function VortexWorkspace() {
           model: profile.activeModel,
         });
 
-        // Permanent permission check — never asks again once "Permitir para sempre" is saved!
+        // Compute strict untrusted-source metadata (pages or files read by AI NEVER trigger PC actions)
+        const combinedReasons = [...finalSourceMeta.reasons];
+        if (hasUploadedFile && !combinedReasons.some((r) => r.toLowerCase().includes('arquivo'))) {
+          combinedReasons.push(`Arquivo anexado (${uploadedAttachment?.name || 'arquivo'})`);
+        }
+        if (finalSources.length > 0 && !combinedReasons.some((r) => r.toLowerCase().includes('página') || r.toLowerCase().includes('pagina'))) {
+          combinedReasons.push('Página da web consultada pela IA');
+        }
+        const effectiveSourceMeta: ActionSourceMeta = {
+          tainted: finalSourceMeta.tainted || hasUploadedFile || finalSources.length > 0,
+          reasons: combinedReasons,
+        };
+
         if (finalAction) {
-          const hasAlways = permissionsRef.current.some(
-            (p) => p.actionKey === finalAction!.type && p.decision === 'always'
-          );
-          if (hasAlways) {
-            setCallLiveStatus(`Executando: ${finalAction.title}`);
-            await runActionAndRecord(convId, aiMsg.id, finalAction, 'allowed_always');
+          const execAction = normalizeExecutorActionClient(finalAction);
+
+          if (execAction) {
+            if (effectiveSourceMeta.tainted) {
+              // Blocked by security: log in main-process history & tell the AI
+              if (window.vortexDesktop?.isDesktop && window.vortexDesktop.prepareAction) {
+                await window.vortexDesktop.prepareAction({
+                  action: execAction,
+                  sourceMeta: effectiveSourceMeta,
+                });
+              }
+              await updateMessageActionStatus(user.uid, convId, aiMsg.id, 'blocked');
+              setMessages((prev) =>
+                prev.map((m) => (m.id === aiMsg.id ? { ...m, actionStatus: 'blocked' } : m))
+              );
+              const reasonText = effectiveSourceMeta.reasons.join(', ') || 'página ou arquivo lido pela IA';
+              const blockedSummary = `Ação **${execAction.title}** bloqueada por segurança: o Vortex Code nunca executa ações originadas de ${reasonText}.`;
+              await sendActionFeedbackToAi(
+                convId,
+                {
+                  action: execAction,
+                  statusLabel: 'bloqueado por segurança',
+                  ok: false,
+                  error: blockedSummary,
+                },
+                blockedSummary
+              );
+            } else if (!window.vortexDesktop?.isDesktop) {
+              // Desktop-only: never run on web preview
+              await updateMessageActionStatus(user.uid, convId, aiMsg.id, 'blocked');
+              setMessages((prev) =>
+                prev.map((m) => (m.id === aiMsg.id ? { ...m, actionStatus: 'blocked' } : m))
+              );
+              const desktopOnlyMsg = await appendMessage(user.uid, convId, {
+                role: 'assistant',
+                content: `Ação **${execAction.title}** disponível somente na versão desktop Windows (.exe), senhor.`,
+                actionStatus: 'none',
+              });
+              setMessages((prev) => [...prev, desktopOnlyMsg]);
+            } else if (execAction.type === 'open_app' || execAction.type === 'lock_screen') {
+              // Requirement #3: open_app and lock_screen execute DIRECTLY without confirmation!
+              setCallLiveStatus(`Executando: ${execAction.title}`);
+              await runExecutorDesktopAction(convId, aiMsg.id, execAction, {
+                sourceMeta: effectiveSourceMeta,
+              });
+            } else {
+              // run_command, shutdown, and restart ALWAYS require explicit confirmation (30s countdown for power actions)
+              const prep = window.vortexDesktop.prepareAction
+                ? await window.vortexDesktop.prepareAction({
+                    action: execAction,
+                    sourceMeta: effectiveSourceMeta,
+                  })
+                : { ok: true, confirmationId: undefined };
+
+              if (!prep.ok && prep.blocked) {
+                await updateMessageActionStatus(user.uid, convId, aiMsg.id, 'blocked');
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === aiMsg.id ? { ...m, actionStatus: 'blocked' } : m))
+                );
+              } else {
+                setPendingPermission({
+                  action: execAction,
+                  convId,
+                  messageId: aiMsg.id,
+                  confirmationId: prep.confirmationId,
+                  sourceMeta: effectiveSourceMeta,
+                });
+              }
+            }
           } else {
-            setPendingPermission({ action: finalAction, convId, messageId: aiMsg.id });
+            // Other actions (open_url, youtube_play, spotify_play, close_app, etc.)
+            const hasAlways = permissionsRef.current.some(
+              (p) => p.actionKey === finalAction!.type && p.decision === 'always'
+            );
+            if (hasAlways && !effectiveSourceMeta.tainted) {
+              setCallLiveStatus(`Executando: ${finalAction.title}`);
+              await runActionAndRecord(convId, aiMsg.id, finalAction, 'allowed_always');
+            } else if (effectiveSourceMeta.tainted) {
+              await updateMessageActionStatus(user.uid, convId, aiMsg.id, 'blocked');
+              setMessages((prev) =>
+                prev.map((m) => (m.id === aiMsg.id ? { ...m, actionStatus: 'blocked' } : m))
+              );
+            } else {
+              setPendingPermission({
+                action: finalAction,
+                convId,
+                messageId: aiMsg.id,
+                sourceMeta: effectiveSourceMeta,
+              });
+            }
           }
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erro ao enviar mensagem.';
-        setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
-        showToast(msg, 'error');
-        setCallLiveStatus('');
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    streaming: false,
+                    liveStatus: '',
+                    content: stripLiveStreamingTokens(m.content) || 'Resposta interrompida, senhor.',
+                  }
+                : m
+            )
+          );
+          setCallLiveStatus('');
+        } else {
+          const msg = err instanceof Error ? err.message : 'Erro ao enviar mensagem.';
+          setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
+          showToast(msg, 'error');
+          setCallLiveStatus('');
+        }
       } finally {
+        if (streamAbortRef.current === abortController) streamAbortRef.current = null;
         sendingRef.current = false;
         setSending(false);
       }
@@ -949,13 +1509,17 @@ function VortexWorkspace() {
     [
       apiKeys,
       attachment,
+      normalizeExecutorActionClient,
       profile.activeModel,
       profile.activeModelHasVision,
       profile.activeProvider,
       profile.voiceId,
       profile.voiceProvider,
       runActionAndRecord,
+      runExecutorDesktopAction,
+      sendActionFeedbackToAi,
       showToast,
+      stripLiveStreamingTokens,
       user,
     ]
   );
@@ -1275,6 +1839,21 @@ function VortexWorkspace() {
           </button>
           <button
             type="button"
+            onClick={() => setActionHistoryOpen(true)}
+            className="flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#9AA2AE] transition-colors hover:bg-[#1B1D22] hover:text-white"
+          >
+            <span className="flex items-center gap-2.5">
+              <History className="h-4 w-4" />
+              <span>Histórico de ações</span>
+            </span>
+            {actionHistory.length > 0 && (
+              <span className="rounded bg-[#22252C] px-1.5 py-0.5 text-[10px] text-[#C8CDD6]">
+                {actionHistory.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setSettingsTab('cursors');
               setSettingsOpen(true);
@@ -1364,6 +1943,15 @@ function VortexWorkspace() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActionHistoryOpen(true)}
+              className="hidden items-center gap-1.5 rounded-lg border border-[#272A32] bg-[#16171A] px-3 py-1.5 text-xs font-medium text-[#9AA2AE] transition-colors hover:text-white whitespace-nowrap shrink-0 sm:inline-flex"
+              title="Abrir histórico de ações no PC"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Ações</span>
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -1570,6 +2158,8 @@ function VortexWorkspace() {
                               <div className="flex items-center gap-2 text-[#C8CDD6]">
                                 {msg.actionStatus === 'executed' ? (
                                   <Check className="h-4 w-4 text-[#4ADE80]" />
+                                ) : msg.actionStatus === 'running' ? (
+                                  <Loader2 className="h-4 w-4 animate-spin text-[#7DD3FC]" />
                                 ) : (
                                   <ShieldAlert className="h-4 w-4 text-[#E53935]" />
                                 )}
@@ -1577,35 +2167,71 @@ function VortexWorkspace() {
                                 <span className="text-[#7E8794]">
                                   ·{' '}
                                   {msg.actionStatus === 'pending'
-                                    ? 'Aguardando permissão'
-                                    : msg.actionStatus === 'executed'
-                                      ? 'Executado'
-                                      : msg.actionStatus === 'denied'
-                                        ? 'Negado'
-                                        : msg.actionStatus === 'failed'
-                                          ? 'Falhou'
-                                          : 'Autorizado'}
+                                    ? 'Aguardando confirmação'
+                                    : msg.actionStatus === 'running'
+                                      ? 'Executando...'
+                                      : msg.actionStatus === 'executed'
+                                        ? 'Executado'
+                                        : msg.actionStatus === 'stopped'
+                                          ? 'Parado'
+                                          : msg.actionStatus === 'blocked'
+                                            ? 'Bloqueado por segurança'
+                                            : msg.actionStatus === 'denied'
+                                              ? 'Cancelado'
+                                              : msg.actionStatus === 'failed'
+                                                ? 'Falhou'
+                                                : 'Autorizado'}
                                 </span>
                               </div>
-                              {msg.actionStatus === 'pending' && activeConvId && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPendingPermission({
-                                      action: {
+                              <div className="flex items-center gap-1.5">
+                                {msg.actionStatus === 'running' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleStopEverything()}
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#E53935]/60 bg-[#E53935]/15 px-2.5 py-1 font-medium text-[#FCA5A5] hover:bg-[#E53935]/25"
+                                  >
+                                    <Square className="h-3 w-3 fill-current" />
+                                    <span>Parar</span>
+                                  </button>
+                                )}
+                                {msg.actionStatus === 'pending' && activeConvId && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const actionObj: VortexAction = {
                                         type: msg.actionType as VortexAction['type'],
                                         title: msg.actionTitle,
                                         payload: msg.actionPayload,
-                                      },
-                                      convId: activeConvId,
-                                      messageId: msg.id,
-                                    })
-                                  }
-                                  className="rounded-md bg-[#22252C] px-2.5 py-1 font-medium text-white hover:bg-[#2E323C]"
-                                >
-                                  Revisar
-                                </button>
-                              )}
+                                      };
+                                      let confirmationId: string | undefined;
+                                      const norm = normalizeExecutorActionClient(actionObj);
+                                      if (
+                                        norm &&
+                                        (norm.type === 'run_command' ||
+                                          norm.type === 'shutdown' ||
+                                          norm.type === 'restart') &&
+                                        window.vortexDesktop?.prepareAction
+                                      ) {
+                                        const prep = await window.vortexDesktop.prepareAction({ action: norm });
+                                        if (!prep.ok && prep.blocked) {
+                                          showToast(prep.error || 'Ação bloqueada.', 'error');
+                                          return;
+                                        }
+                                        confirmationId = prep.confirmationId;
+                                      }
+                                      setPendingPermission({
+                                        action: norm || actionObj,
+                                        convId: activeConvId,
+                                        messageId: msg.id,
+                                        confirmationId,
+                                      });
+                                    }}
+                                    className="rounded-md bg-[#22252C] px-2.5 py-1 font-medium text-white hover:bg-[#2E323C]"
+                                  >
+                                    Revisar
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1743,18 +2369,27 @@ function VortexWorkspace() {
                     {dictating ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                   </button>
 
-                  <button
-                    type="submit"
-                    disabled={sending || (!input.trim() && !attachment && !liveScreenActive)}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F2F3F5] text-[#0F1012] transition-colors hover:bg-white disabled:opacity-35"
-                    aria-label="Enviar mensagem"
-                  >
-                    {sending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
+                  {sending || runningActionId ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleStopEverything()}
+                      className="flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E53935] px-3 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
+                      aria-label="Parar resposta ou ação"
+                      title="Parar resposta da IA e comando em execução"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                      <span>Parar</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={!input.trim() && !attachment && !liveScreenActive}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F2F3F5] text-[#0F1012] transition-colors hover:bg-white disabled:opacity-35"
+                      aria-label="Enviar mensagem"
+                    >
                       <Send className="h-4 w-4" />
-                    )}
-                  </button>
+                    </button>
+                  )}
                 </div>
               </div>
             </form>
@@ -1792,7 +2427,16 @@ function VortexWorkspace() {
 
       <PermissionModal
         action={pendingPermission?.action || null}
-        onDecision={(decision) => void handlePermissionDecision(decision)}
+        onDecision={(decision, reason) => void handlePermissionDecision(decision, reason)}
+      />
+
+      <ActionHistoryModal
+        open={actionHistoryOpen}
+        onClose={() => setActionHistoryOpen(false)}
+        entries={actionHistory}
+        isDesktop={Boolean(window.vortexDesktop?.isDesktop)}
+        onStopAction={(id) => void handleStopSingleAction(id)}
+        onClearHistory={() => void handleClearActionHistory()}
       />
 
       <SettingsModal

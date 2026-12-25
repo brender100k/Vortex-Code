@@ -611,6 +611,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <div className="pt-2">
                   <p className="mb-2 text-xs font-medium text-[#A4ACB8]">
+                    Chave gratuita Google AI Studio (desbloqueia os 2 modelos Gemini acima + 3 vozes Gemini no app Windows)
+                  </p>
+                  {VOICE_PROVIDERS.filter((v) => v.id === 'gemini_voice').map((meta) =>
+                    renderApiKeyCard(
+                      {
+                        ...meta,
+                        name: 'Google AI Studio (Gemini)',
+                        description:
+                          'Pegue sua chave gratuita no AI Studio e cole aqui para usar Gemini Flash, Gemini Flash Lite e 3 vozes Gemini no app Windows (.exe).',
+                      },
+                      false
+                    )
+                  )}
+                </div>
+                <div className="pt-2">
+                  <p className="mb-2 text-xs font-medium text-[#A4ACB8]">
                     Chave opcional OpenRouter (modelos :free da comunidade)
                   </p>
                   {FREE_PROVIDER_KEYS.map((meta) => renderApiKeyCard(meta, true))}

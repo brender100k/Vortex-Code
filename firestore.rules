@@ -146,7 +146,7 @@ service cloud.firestore {
         && data.hasAttachment is bool
         && data.attachmentName is string && data.attachmentName.size() <= 120
         && data.actionStatus is string && data.actionStatus in [
-          'none', 'pending', 'allowed_once', 'allowed_always', 'denied', 'executed', 'failed'
+          'none', 'pending', 'running', 'allowed_once', 'allowed_always', 'denied', 'executed', 'stopped', 'blocked', 'failed'
         ]
         && data.actionType is string && data.actionType.size() <= 48
         && data.actionTitle is string && data.actionTitle.size() <= 160

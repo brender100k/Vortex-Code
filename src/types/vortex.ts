@@ -31,18 +31,74 @@ export type ActionType =
   | 'spotify_play'
   | 'open_app'
   | 'close_app'
+  | 'lock_screen'
+  | 'run_command'
+  | 'shutdown'
+  | 'restart'
   | 'powershell'
   | 'system_power'
   | 'screenshot'
   | 'browser_control';
 
+export type DesktopExecutorActionType =
+  | 'open_app'
+  | 'lock_screen'
+  | 'run_command'
+  | 'shutdown'
+  | 'restart';
+
+export type ActionHistoryStatus =
+  | 'pending_confirm'
+  | 'running'
+  | 'success'
+  | 'error'
+  | 'cancelled'
+  | 'stopped'
+  | 'blocked';
+
+export interface ActionSourceMeta {
+  tainted: boolean;
+  reasons: string[];
+}
+
+export interface ActionHistoryEntry {
+  id: string;
+  type: DesktopExecutorActionType;
+  title: string;
+  payload: string;
+  status: ActionHistoryStatus;
+  output: string;
+  error?: string;
+  exitCode?: number | null;
+  durationMs?: number;
+  createdAt: string;
+  finishedAt?: string;
+  sourceBlockedReason?: string;
+}
+
+export interface ActionExecutionResponse {
+  ok: boolean;
+  status: ActionHistoryStatus;
+  entry: ActionHistoryEntry;
+  output: string;
+  error?: string;
+  exitCode?: number | null;
+  durationMs?: number;
+  blocked?: boolean;
+  stopped?: boolean;
+  cancelled?: boolean;
+}
+
 export type ActionStatus =
   | 'none'
   | 'pending'
+  | 'running'
   | 'allowed_once'
   | 'allowed_always'
   | 'denied'
   | 'executed'
+  | 'stopped'
+  | 'blocked'
   | 'failed';
 
 export interface ProviderModelItem {
@@ -287,8 +343,12 @@ export const ACTION_LABELS: Record<string, string> = {
   spotify_play: 'Abrir e tocar músicas no Spotify (App ou Web)',
   open_app: 'Abrir aplicativos do Windows',
   close_app: 'Fechar aplicativos do Windows',
+  lock_screen: 'Bloquear a tela do Windows',
+  run_command: 'Executar comando PowerShell no Windows',
+  shutdown: 'Desligar o computador (confirmação de 30s)',
+  restart: 'Reiniciar o computador (confirmação de 30s)',
   powershell: 'Executar comandos no PowerShell do Windows',
-  system_power: 'Desligar, reiniciar ou suspender o computador',
+  system_power: 'Desligar, reiniciar, suspender ou bloquear a tela do computador',
   screenshot: 'Capturar ou ver a tela do PC ao vivo',
   browser_control: 'Controlar abas pela extensão (Opera GX / Chrome / Edge)',
 };
@@ -299,7 +359,7 @@ export interface VortexDesktopBridge {
   runPowerShell: (command: string) => Promise<{ ok: boolean; output: string; error?: string }>;
   openApp: (target: string) => Promise<{ ok: boolean; error?: string }>;
   closeApp: (name: string) => Promise<{ ok: boolean; error?: string }>;
-  systemPower: (mode: 'shutdown' | 'restart' | 'sleep') => Promise<{ ok: boolean; error?: string }>;
+  systemPower: (mode: 'shutdown' | 'restart' | 'sleep' | 'lock') => Promise<{ ok: boolean; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   captureScreen: () => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   sendBrowserCommand: (payload: Record<string, unknown>) => Promise<{ ok: boolean; message: string }>;
@@ -314,6 +374,21 @@ export interface VortexDesktopBridge {
   ) => Promise<{ ok: boolean; error?: string }>;
   restoreWindowsCursor?: () => Promise<{ ok: boolean; error?: string }>;
   onQuickAction?: (callback: (action: 'mic' | 'screenshot' | 'close_floating') => void) => () => void;
+  prepareAction?: (input: {
+    action: VortexAction;
+    sourceMeta?: ActionSourceMeta;
+  }) => Promise<{ ok: boolean; confirmationId?: string; entry?: ActionHistoryEntry; blocked?: boolean; error?: string }>;
+  executeAction?: (input: {
+    action: VortexAction;
+    confirmationId?: string;
+    confirmed?: boolean;
+    sourceMeta?: ActionSourceMeta;
+  }) => Promise<ActionExecutionResponse>;
+  cancelPendingAction?: (confirmationId: string, reason?: string) => Promise<{ ok: boolean; entry?: ActionHistoryEntry }>;
+  stopAction?: (actionId?: string) => Promise<{ ok: boolean; stoppedCount: number }>;
+  getActionHistory?: () => Promise<ActionHistoryEntry[]>;
+  clearActionHistory?: () => Promise<{ ok: boolean }>;
+  onActionHistoryUpdate?: (callback: (entries: ActionHistoryEntry[]) => void) => () => void;
 }
 
 declare global {

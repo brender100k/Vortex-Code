@@ -29,4 +29,16 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
     ipcRenderer.on('vortex:quick-action', handler);
     return () => ipcRenderer.removeListener('vortex:quick-action', handler);
   },
+  prepareAction: (input) => ipcRenderer.invoke('vortex:action-prepare', input),
+  executeAction: (input) => ipcRenderer.invoke('vortex:action-execute', input),
+  cancelPendingAction: (confirmationId, reason) =>
+    ipcRenderer.invoke('vortex:action-cancel', confirmationId, reason),
+  stopAction: (actionId) => ipcRenderer.invoke('vortex:action-stop', actionId),
+  getActionHistory: () => ipcRenderer.invoke('vortex:action-history-get'),
+  clearActionHistory: () => ipcRenderer.invoke('vortex:action-history-clear'),
+  onActionHistoryUpdate: (callback) => {
+    const handler = (_evt, entries) => callback(entries);
+    ipcRenderer.on('vortex:action-history-updated', handler);
+    return () => ipcRenderer.removeListener('vortex:action-history-updated', handler);
+  },
 });

@@ -85,8 +85,18 @@ function getHostname(url: string): string {
   }
 }
 
+function stripControlTokens(raw: string): string {
+  return String(raw || '')
+    .replace(/<vortex_action\b[\s\S]*?(?:<\/vortex_action>|<\|(?:end|eot_id|im_end|start|assistant|begin_of_text)\|>|<\/s>|$)/gi, '')
+    .replace(/<\/vortex_action>/gi, '')
+    .replace(/<\|(?:end|eot_id|im_end|start|assistant|begin_of_text)\|>/gi, '')
+    .replace(/<\/s>/gi, '')
+    .trim();
+}
+
 export const MessageContent: React.FC<MessageContentProps> = ({ content, sources }) => {
-  const segments = parseSegments(content);
+  const sanitizedContent = stripControlTokens(content);
+  const segments = parseSegments(sanitizedContent);
 
   return (
     <div className="space-y-2.5 text-[14.5px] leading-[1.68] text-[#DCE0E8] break-words [overflow-wrap:anywhere]">

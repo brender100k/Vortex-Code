@@ -177,8 +177,35 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
         : { ok: false, summary: res.error || `Não consegui abrir "${action.payload}".` };
     }
     return {
-      ok: true,
-      summary: `Autorizado, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\nStart-Process "${action.payload}"\n\`\`\``,
+      ok: false,
+      summary: `Ação desktop indisponível no navegador. Abra o Vortex Code instalado no Windows (.exe) para abrir "${action.payload}", senhor.`,
+    };
+  }
+
+  if (action.type === 'lock_screen') {
+    if (desktop?.isDesktop && desktop.systemPower) {
+      const res = await desktop.systemPower('lock');
+      return res.ok
+        ? { ok: true, summary: 'Tela do Windows bloqueada, senhor.' }
+        : { ok: false, summary: res.error || 'Não consegui bloquear a tela.' };
+    }
+    return {
+      ok: false,
+      summary: 'Bloquear a tela funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.',
+    };
+  }
+
+  if (action.type === 'shutdown' || action.type === 'restart') {
+    const label = action.type === 'shutdown' ? 'Desligar o computador' : 'Reiniciar o computador';
+    if (desktop?.isDesktop && desktop.systemPower) {
+      const res = await desktop.systemPower(action.type);
+      return res.ok
+        ? { ok: true, summary: `${label} iniciado, senhor.` }
+        : { ok: false, summary: res.error || `Não consegui ${label.toLowerCase()}.` };
+    }
+    return {
+      ok: false,
+      summary: `${label} funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.`,
     };
   }
 
@@ -190,8 +217,8 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
         : { ok: false, summary: res.error || `Não consegui fechar "${action.payload}".` };
     }
     return {
-      ok: true,
-      summary: `Autorizado, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\nStop-Process -Name "${action.payload}" -Force\n\`\`\``,
+      ok: false,
+      summary: `Fechar aplicativos funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.`,
     };
   }
 
@@ -238,7 +265,7 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     return { ok: true, summary: `Abri "${action.payload}" no Spotify, senhor.` };
   }
 
-  if (action.type === 'powershell') {
+  if (action.type === 'run_command' || action.type === 'powershell') {
     if (desktop?.isDesktop) {
       const res = await desktop.runPowerShell(action.payload);
       if (!res.ok) {
@@ -253,28 +280,36 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     }
 
     return {
-      ok: true,
-      summary: `Permissão concedida, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\n${action.payload}\n\`\`\``,
+      ok: false,
+      summary: 'Comandos PowerShell rodam somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.',
     };
   }
 
   if (action.type === 'system_power') {
-    const mode = action.payload === 'restart' || action.payload === 'sleep' ? action.payload : 'shutdown';
+    const rawMode = String(action.payload || '').toLowerCase();
+    const mode: 'shutdown' | 'restart' | 'sleep' | 'lock' =
+      rawMode.includes('lock') || rawMode.includes('bloq')
+        ? 'lock'
+        : rawMode.includes('restart') || rawMode.includes('reinici')
+          ? 'restart'
+          : rawMode.includes('sleep') || rawMode.includes('suspend') || rawMode.includes('dorm')
+            ? 'sleep'
+            : 'shutdown';
+    const labelMap: Record<typeof mode, string> = {
+      lock: 'bloquear a tela',
+      restart: 'reiniciar o PC',
+      sleep: 'suspender o PC',
+      shutdown: 'desligar o PC',
+    };
     if (desktop?.isDesktop) {
       const res = await desktop.systemPower(mode);
       return res.ok
-        ? { ok: true, summary: `Comando de energia (${mode}) enviado ao Windows, senhor.` }
-        : { ok: false, summary: res.error || 'Falha ao enviar comando de energia.' };
+        ? { ok: true, summary: `Comando para ${labelMap[mode]} executado, senhor.` }
+        : { ok: false, summary: res.error || `Falha ao ${labelMap[mode]}.` };
     }
-    const psCmd =
-      mode === 'restart'
-        ? 'Restart-Computer -Force'
-        : mode === 'sleep'
-          ? 'rundll32.exe powrprof.dll,SetSuspendState 0,1,0'
-          : 'Stop-Computer -Force';
     return {
       ok: true,
-      summary: `Autorizado, senhor. No aplicativo Windows (.exe), executarei:\n\n\`\`\`powershell\n${psCmd}\n\`\`\``,
+      summary: `Autorizado, senhor. No aplicativo Windows (.exe), vou ${labelMap[mode]} automaticamente.`,
     };
   }
 

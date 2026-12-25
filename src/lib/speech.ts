@@ -93,7 +93,10 @@ export function createSpeechRecognizer(handlers: {
  */
 export function cleanTextForSpeech(raw: string): string {
   return raw
-    .replace(/<vortex_action>[\s\S]*?<\/vortex_action>/gi, ' ')
+    .replace(/<vortex_action\b[\s\S]*?(?:<\/vortex_action>|<\|(?:end|eot_id|im_end|start|assistant|begin_of_text)\|>|<\/s>|$)/gi, ' ')
+    .replace(/<\/vortex_action>/gi, ' ')
+    .replace(/<\|(?:end|eot_id|im_end|start|assistant|begin_of_text)\|>/gi, ' ')
+    .replace(/<\/s>/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' Enviei o bloco de código no chat, senhor. ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1 ')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ')
