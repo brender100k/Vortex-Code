@@ -85,7 +85,8 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   onLiveTurnComplete,
 }) => {
   const t = getTranslations(language);
-  const [micMuted, setMicMuted] = useState(false);
+  const [manualMicMuted, setManualMicMuted] = useState(false);
+  const [autoMicMuted, setAutoMicMuted] = useState(false);
   const [aiMuted, setAiMuted] = useState(false);
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -98,9 +99,12 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   const [liveModelActive, setLiveModelActive] = useState('');
   const [liveThinking, setLiveThinking] = useState(false);
   const [liveAiSpeaking, setLiveAiSpeaking] = useState(false);
+  const [liveToolPendingCount, setLiveToolPendingCount] = useState(0);
   const [liveAudioLevel, setLiveAudioLevel] = useState(0);
   const [liveAiReply, setLiveAiReply] = useState('');
   const [isReconnecting, setIsReconnecting] = useState(false);
+
+  const micMuted = manualMicMuted || autoMicMuted;
 
   // Stable refs so audio loop & WebSocket callbacks never tear down on parent re-renders
   const onCloseRef = useRef(onClose);
@@ -178,10 +182,14 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const autoUnmuteTimerRef = useRef<number | null>(null);
   const transcriptRef = useRef('');
   const inFlightRef = useRef(false);
   const busyRef = useRef(false);
   const aiSpeakingRef = useRef(false);
+  const aiBusyForMicRef = useRef(false);
+  const manualMicMutedRef = useRef(false);
+  const autoMicMutedRef = useRef(false);
   const micMutedRef = useRef(false);
   const aiMutedRef = useRef(false);
   const openRef = useRef(false);
@@ -191,13 +199,48 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const rafRef = useRef<number | null>(null);
 
+  const syncMicHardwareTrack = useCallback((muted: boolean) => {
+    const stream = streamRef.current;
+    if (!stream) return;
+    for (const tr of stream.getAudioTracks()) {
+      if (tr.enabled === muted) {
+        tr.enabled = !muted;
+      }
+    }
+  }, []);
+
+  const engageAutoMicMute = useCallback(() => {
+    if (autoUnmuteTimerRef.current !== null) {
+      window.clearTimeout(autoUnmuteTimerRef.current);
+      autoUnmuteTimerRef.current = null;
+    }
+    autoMicMutedRef.current = true;
+    micMutedRef.current = true;
+    setAutoMicMuted(true);
+    syncMicHardwareTrack(true);
+    speechDetectedRef.current = false;
+    speechGateOpenRef.current = false;
+    onsetStartMsRef.current = 0;
+    bargeInStartMsRef.current = 0;
+    pcmPreRollRef.current = [];
+    setIsUserSpeaking(false);
+  }, [syncMicHardwareTrack]);
+
   useEffect(() => {
     callModeRef.current = callMode;
   }, [callMode]);
 
   useEffect(() => {
-    micMutedRef.current = micMuted;
-  }, [micMuted]);
+    manualMicMutedRef.current = manualMicMuted;
+    micMutedRef.current = manualMicMuted || autoMicMuted;
+    syncMicHardwareTrack(micMutedRef.current);
+  }, [autoMicMuted, manualMicMuted, syncMicHardwareTrack]);
+
+  useEffect(() => {
+    autoMicMutedRef.current = autoMicMuted;
+    micMutedRef.current = manualMicMuted || autoMicMuted;
+    syncMicHardwareTrack(micMutedRef.current);
+  }, [autoMicMuted, manualMicMuted, syncMicHardwareTrack]);
 
   useEffect(() => {
     aiMutedRef.current = aiMuted;
@@ -208,12 +251,33 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
     openRef.current = open;
   }, [open]);
 
+  const aiBusyForMic =
+    callMode === 'live'
+      ? liveAiSpeaking || liveThinking || liveToolPendingCount > 0
+      : callMode === 'turn'
+        ? isAiSpeaking || isThinking || isTranscribing
+        : false;
+
   useEffect(() => {
     const speakingNow = callMode === 'live' ? liveAiSpeaking : isAiSpeaking;
     aiSpeakingRef.current = speakingNow;
+    aiBusyForMicRef.current = aiBusyForMic;
     busyRef.current =
-      (callMode === 'live' ? liveThinking : isThinking) || speakingNow || inFlightRef.current;
-  }, [callMode, isAiSpeaking, isThinking, liveAiSpeaking, liveThinking]);
+      (callMode === 'live'
+        ? liveThinking || liveToolPendingCount > 0
+        : isThinking || isTranscribing) ||
+      speakingNow ||
+      inFlightRef.current;
+  }, [
+    aiBusyForMic,
+    callMode,
+    isAiSpeaking,
+    isThinking,
+    isTranscribing,
+    liveAiSpeaking,
+    liveThinking,
+    liveToolPendingCount,
+  ]);
 
   const clearTimers = useCallback(() => {
     if (silenceTimerRef.current !== null) {
@@ -227,6 +291,10 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
     if (reconnectTimerRef.current !== null) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
+    }
+    if (autoUnmuteTimerRef.current !== null) {
+      window.clearTimeout(autoUnmuteTimerRef.current);
+      autoUnmuteTimerRef.current = null;
     }
   }, []);
 
@@ -304,10 +372,8 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
           pcmPreRollRef.current = [];
           liveClientRef.current.sendEndOfTurn();
           liveEndOfTurnSentRef.current = true;
-          speechDetectedRef.current = false;
-          speechGateOpenRef.current = false;
-          setIsUserSpeaking(false);
           setLiveThinking(true);
+          engageAutoMicMute();
         }
         return;
       }
@@ -392,7 +458,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
         }
       }
     },
-    [stopRecognition]
+    [engageAutoMicMute, stopRecognition]
   );
 
   const flushAndSendRef = useRef(flushAndSend);
@@ -512,11 +578,21 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   // Interrupt AI playback immediately when user speaks over AI or taps sphere
   const triggerBargeIn = useCallback(() => {
     bargeInStartMsRef.current = 0;
+    if (autoUnmuteTimerRef.current !== null) {
+      window.clearTimeout(autoUnmuteTimerRef.current);
+      autoUnmuteTimerRef.current = null;
+    }
+    autoMicMutedRef.current = false;
+    micMutedRef.current = manualMicMutedRef.current;
+    setAutoMicMuted(false);
+    syncMicHardwareTrack(manualMicMutedRef.current);
+
     if (callModeRef.current === 'live') {
       livePlayerRef.current?.interrupt();
       setLiveAiSpeaking(false);
       setLiveAudioLevel(0);
       setLiveThinking(false);
+      setLiveToolPendingCount(0);
       aiSpeakingRef.current = false;
       busyRef.current = false;
       return;
@@ -529,7 +605,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
     if (openRef.current && !micMutedRef.current && !inFlightRef.current) {
       startSmartListeningRef.current(true);
     }
-  }, []);
+  }, [syncMicHardwareTrack]);
 
   const connectGeminiLiveRef = useRef<(isRetry?: boolean) => void>(() => {});
 
@@ -541,6 +617,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
     livePlayerRef.current?.interrupt();
     setLiveAiSpeaking(false);
     setLiveThinking(false);
+    setLiveToolPendingCount(0);
     setLiveAudioLevel(0);
     setIsReconnecting(false);
     callModeRef.current = 'turn';
@@ -552,6 +629,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
     const pendingUserText = liveUserAccRef.current.trim();
     liveUserAccRef.current = '';
     if (pendingUserText && openRef.current && !inFlightRef.current) {
+      engageAutoMicMute();
       setLiveTranscript(pendingUserText);
       void onSendVoiceMessageRef.current(pendingUserText).finally(() => setLiveTranscript(''));
       return;
@@ -560,7 +638,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
       if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = window.setTimeout(() => startSmartListeningRef.current(), 120);
     }
-  }, []);
+  }, [engageAutoMicMute]);
 
   const connectGeminiLive = useCallback(
     (isRetry = false) => {
@@ -623,6 +701,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
           },
           onAudio: (data, mimeType) => {
             if (!openRef.current || liveClientRef.current !== client) return;
+            engageAutoMicMute();
             setLiveThinking(false);
             livePlayerRef.current?.enqueuePcmBase64(data, mimeType);
           },
@@ -633,6 +712,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
           },
           onOutputTranscript: (text) => {
             if (!openRef.current) return;
+            engageAutoMicMute();
             liveAiAccRef.current = `${liveAiAccRef.current} ${text}`.replace(/\s+/g, ' ').trim();
             setLiveAiReply(liveAiAccRef.current);
             setLiveThinking(false);
@@ -648,6 +728,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
           },
           onTurnComplete: () => {
             setLiveThinking(false);
+            liveEndOfTurnSentRef.current = false;
             const uText = liveUserAccRef.current.trim();
             const aText = liveAiAccRef.current.trim();
             liveUserAccRef.current = '';
@@ -669,6 +750,9 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
           },
           onToolCall: (calls) => {
             if (!openRef.current || !onExecuteLiveToolCallRef.current) return;
+            engageAutoMicMute();
+            setLiveToolPendingCount((c) => c + 1);
+            setLiveThinking(true);
             void Promise.all(
               calls.map(async (call) => {
                 try {
@@ -682,17 +766,22 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
                   };
                 }
               })
-            ).then((responses) => {
-              if (openRef.current && liveClientRef.current === client) {
-                client.sendToolResult(responses);
-              }
-            });
+            )
+              .then((responses) => {
+                if (openRef.current && liveClientRef.current === client) {
+                  client.sendToolResult(responses);
+                }
+              })
+              .finally(() => {
+                setLiveToolPendingCount((c) => Math.max(0, c - 1));
+              });
           },
           onDisconnected: (reason) => {
             if (!openRef.current || liveClientRef.current !== client) return;
             livePlayerRef.current?.interrupt();
             setLiveAiSpeaking(false);
             setLiveThinking(false);
+            setLiveToolPendingCount(0);
             if (liveReconnectCountRef.current < MAX_LIVE_RECONNECTS) {
               liveReconnectCountRef.current += 1;
               const attempt = liveReconnectCountRef.current;
@@ -712,7 +801,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
         }
       );
     },
-    [switchToTurnFallback]
+    [engageAutoMicMute, switchToTurnFallback]
   );
 
   useEffect(() => {
@@ -741,10 +830,15 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
       setLiveTranscript('');
       setLiveAiReply('');
       setLastError('');
-      setMicMuted(false);
+      manualMicMutedRef.current = false;
+      autoMicMutedRef.current = false;
+      micMutedRef.current = false;
+      setManualMicMuted(false);
+      setAutoMicMuted(false);
       setAiMuted(false);
       setLiveThinking(false);
       setLiveAiSpeaking(false);
+      setLiveToolPendingCount(0);
       setIsReconnecting(false);
       setCallMode('connecting');
       return;
@@ -792,6 +886,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
             return;
           }
           streamRef.current = stream;
+          syncMicHardwareTrack(micMutedRef.current);
           const AudioCtx =
             window.AudioContext ||
             (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -914,8 +1009,10 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
                         liveEndOfTurnSentRef.current = true;
                         liveClientRef.current.sendEndOfTurn();
                         setLiveThinking(true);
+                        engageAutoMicMute();
                       }
                     } else if (isDesktopElectron() && mediaSessionRef.current) {
+                      engageAutoMicMute();
                       void flushAndSendRef.current();
                     }
                   }
@@ -952,12 +1049,72 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
       livePlayerRef.current?.close();
       livePlayerRef.current = null;
     };
-  }, [clearTimers, open, stopMicAnalyser, stopRecognition, triggerBargeIn]);
+  }, [clearTimers, engageAutoMicMute, open, stopMicAnalyser, stopRecognition, syncMicHardwareTrack, triggerBargeIn]);
+
+  // Auto-mute mic while AI is speaking or executing requested task; auto-release cleanly once finished
+  useEffect(() => {
+    if (!open) {
+      if (autoUnmuteTimerRef.current !== null) {
+        window.clearTimeout(autoUnmuteTimerRef.current);
+        autoUnmuteTimerRef.current = null;
+      }
+      autoMicMutedRef.current = false;
+      setAutoMicMuted(false);
+      return;
+    }
+
+    if (aiBusyForMic) {
+      engageAutoMicMute();
+      return;
+    }
+
+    if (autoMicMutedRef.current) {
+      if (autoUnmuteTimerRef.current !== null) {
+        window.clearTimeout(autoUnmuteTimerRef.current);
+      }
+      autoUnmuteTimerRef.current = window.setTimeout(() => {
+        autoUnmuteTimerRef.current = null;
+        if (!openRef.current || aiBusyForMicRef.current) return;
+        autoMicMutedRef.current = false;
+        micMutedRef.current = manualMicMutedRef.current;
+        setAutoMicMuted(false);
+        syncMicHardwareTrack(manualMicMutedRef.current);
+        if (
+          callModeRef.current === 'turn' &&
+          !manualMicMutedRef.current &&
+          !busyRef.current &&
+          !inFlightRef.current
+        ) {
+          startSmartListeningRef.current();
+        }
+      }, 240);
+      return () => {
+        if (autoUnmuteTimerRef.current !== null) {
+          window.clearTimeout(autoUnmuteTimerRef.current);
+          autoUnmuteTimerRef.current = null;
+        }
+      };
+    }
+  }, [aiBusyForMic, engageAutoMicMute, open, syncMicHardwareTrack]);
+
+  // Safety guard: never leave mic auto-muted if Live API turn drops silently
+  useEffect(() => {
+    if (!open || callMode !== 'live' || !liveThinking || liveAiSpeaking || liveToolPendingCount > 0) {
+      return;
+    }
+    const guardTimer = window.setTimeout(() => {
+      if (openRef.current && callModeRef.current === 'live') {
+        liveEndOfTurnSentRef.current = false;
+        setLiveThinking(false);
+      }
+    }, 11000);
+    return () => window.clearTimeout(guardTimer);
+  }, [callMode, liveAiSpeaking, liveThinking, liveToolPendingCount, open]);
 
   // Turn-mode lifecycle: pause idle recognizer while AI speaks/thinks or mic muted; resume immediately after
   useEffect(() => {
     if (!open || callMode !== 'turn') return;
-    if (isThinking || isAiSpeaking || micMuted) {
+    if (isThinking || isAiSpeaking || isTranscribing || micMuted) {
       if (!inFlightRef.current) {
         stopRecognition();
       }
@@ -981,7 +1138,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
         }
       };
     }
-  }, [callMode, isAiSpeaking, isThinking, micMuted, open, stopRecognition]);
+  }, [callMode, isAiSpeaking, isThinking, isTranscribing, micMuted, open, stopRecognition]);
 
   // Stop AI voice when user hits "Mutar IA"
   useEffect(() => {
@@ -997,42 +1154,55 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   // Muting the microphone sends whatever has already been spoken instead of throwing it away
   const handleToggleMicMute = useCallback(() => {
     unlockAudioOutput();
-    if (!micMutedRef.current) {
-      const hasSpokenLive =
-        callModeRef.current === 'live' &&
-        (speechDetectedRef.current ||
-          speechGateOpenRef.current ||
-          liveUserAccRef.current.trim().length > 0);
-      const hasSpokenTurn =
-        callModeRef.current === 'turn' &&
-        (speechDetectedRef.current || transcriptRef.current.trim().length > 0);
-
-      micMutedRef.current = true;
-      setMicMuted(true);
-
-      if (hasSpokenLive) {
-        void flushAndSendRef.current(true);
-      } else if (hasSpokenTurn) {
-        void flushAndSendRef.current(true);
-      } else {
-        speechDetectedRef.current = false;
-        speechGateOpenRef.current = false;
-        setIsUserSpeaking(false);
-      }
-    } else {
-      micMutedRef.current = false;
-      setMicMuted(false);
-      if (callModeRef.current === 'turn' && !busyRef.current && !inFlightRef.current) {
+    if (manualMicMutedRef.current) {
+      manualMicMutedRef.current = false;
+      micMutedRef.current = autoMicMutedRef.current;
+      setManualMicMuted(false);
+      syncMicHardwareTrack(micMutedRef.current);
+      if (callModeRef.current === 'turn' && !micMutedRef.current && !busyRef.current && !inFlightRef.current) {
         startSmartListeningRef.current();
       }
+      return;
     }
-  }, []);
+
+    if (autoMicMutedRef.current) {
+      // User explicitly tapped mic button while AI was speaking/busy -> interrupt & unlock mic now
+      triggerBargeIn();
+      return;
+    }
+
+    const hasSpokenLive =
+      callModeRef.current === 'live' &&
+      (speechDetectedRef.current ||
+        speechGateOpenRef.current ||
+        liveUserAccRef.current.trim().length > 0);
+    const hasSpokenTurn =
+      callModeRef.current === 'turn' &&
+      (speechDetectedRef.current || transcriptRef.current.trim().length > 0);
+
+    manualMicMutedRef.current = true;
+    micMutedRef.current = true;
+    setManualMicMuted(true);
+    syncMicHardwareTrack(true);
+
+    if (hasSpokenLive) {
+      void flushAndSendRef.current(true);
+    } else if (hasSpokenTurn) {
+      void flushAndSendRef.current(true);
+    } else {
+      speechDetectedRef.current = false;
+      speechGateOpenRef.current = false;
+      setIsUserSpeaking(false);
+    }
+  }, [syncMicHardwareTrack, triggerBargeIn]);
 
   if (!open) return null;
 
   const effectiveIsSpeaking = callMode === 'live' ? liveAiSpeaking : isAiSpeaking;
   const effectiveIsThinking =
-    callMode === 'live' ? liveThinking && !liveAiSpeaking : isThinking || isTranscribing;
+    callMode === 'live'
+      ? (liveThinking || liveToolPendingCount > 0) && !liveAiSpeaking
+      : isThinking || isTranscribing;
   const effectiveAiLevel = callMode === 'live' ? liveAudioLevel : aiAudioLevel;
   const activeEnergy = effectiveIsSpeaking
     ? effectiveAiLevel
@@ -1052,7 +1222,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
 
   const statusText = isReconnecting
     ? t.statusReconnecting
-    : micMuted
+    : manualMicMuted
       ? t.statusMicMuted
       : isTranscribing
         ? t.statusTranscribing

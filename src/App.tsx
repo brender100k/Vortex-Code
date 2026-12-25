@@ -212,6 +212,7 @@ function VortexWorkspace() {
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('free');
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
+  const [isPreparingAiSpeech, setIsPreparingAiSpeech] = useState(false);
   const [aiAudioLevel, setAiAudioLevel] = useState(0);
   const [aiCallMuted, setAiCallMuted] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
@@ -323,11 +324,14 @@ function VortexWorkspace() {
   const currentMusicStateRef = useRef<MusicState | null>(null);
   const activeTabRef = useRef<WorkspaceMode>('chat');
   const devProjectRef = useRef<DevProjectInfo | null>(null);
+  const devProjectsByConvRef = useRef<Record<string, DevProjectInfo>>({});
   const webVirtualFilesRef = useRef<Record<string, string>>({});
   const lastTabConvIdRef = useRef<{ chat: string | null; dev: string | null }>({
     chat: null,
     dev: null,
   });
+  const workspaceSessionRef = useRef(0);
+  const autoFixTimerRef = useRef<number | null>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const devRunOutputRef = useRef('');
   const devRunMetaRef = useRef<{
@@ -348,6 +352,106 @@ function VortexWorkspace() {
   const sendMessageCoreRef = useRef<((text: string) => Promise<void>) | null>(null);
   const devRefreshFilesRef = useRef<(() => Promise<void>) | null>(null);
   const devAutoFixAttemptRef = useRef(0);
+
+  const resetDevWorkspaceUi = useCallback(() => {
+    setDevProject(null);
+    devProjectRef.current = null;
+    webVirtualFilesRef.current = {};
+    setDevLatestChanges({});
+    setDevSelectedPath(null);
+    setDevSelectedContent('');
+    setDevPanelOpen(false);
+    setDevPreviewOpen(false);
+    setDevPreviewHtml('');
+    setDevPreviewError('');
+    setDevPreviewMissingNode(false);
+    setDevPreviewUnknownPackages([]);
+    setDevPreviewDesktopShot('');
+    setDevPreviewMobileShot('');
+  }, []);
+
+  const cancelActiveWorkspaceSession = useCallback(() => {
+    workspaceSessionRef.current += 1;
+    if (autoFixTimerRef.current !== null) {
+      window.clearTimeout(autoFixTimerRef.current);
+      autoFixTimerRef.current = null;
+    }
+    devAutoFixAttemptRef.current = 0;
+    if (streamAbortRef.current) {
+      try {
+        streamAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      streamAbortRef.current = null;
+    }
+    sendingRef.current = false;
+    setSending(false);
+    setCallLiveStatus('');
+    setPendingPermission(null);
+    setAttachment(null);
+  }, []);
+
+  const syncDevProjectForConversation = useCallback(
+    async (conv: Conversation | null) => {
+      if (!conv || (conv.mode === 'dev' ? 'dev' : 'chat') !== 'dev' || !conv.projectPath) {
+        resetDevWorkspaceUi();
+        return;
+      }
+
+      setDevLatestChanges({});
+      setDevSelectedPath(null);
+      setDevSelectedContent('');
+      setDevPanelOpen(false);
+      setDevPreviewOpen(false);
+      setDevPreviewHtml('');
+      setDevPreviewError('');
+      setDevPreviewMissingNode(false);
+      setDevPreviewUnknownPackages([]);
+      setDevPreviewDesktopShot('');
+      setDevPreviewMobileShot('');
+
+      const cached = devProjectsByConvRef.current[conv.id];
+      if (cached) {
+        setDevProject(cached);
+        devProjectRef.current = cached;
+        return;
+      }
+
+      const isVirtual = conv.projectPath.startsWith('virtual://');
+      const baseProj: DevProjectInfo = {
+        name: conv.projectName || conv.title || 'projeto-vortex',
+        path: conv.projectPath,
+        isDesktopFolder: !isVirtual && Boolean(window.vortexDesktop?.isDesktop),
+        files: [],
+      };
+      if (isVirtual) {
+        webVirtualFilesRef.current = {};
+      }
+      setDevProject(baseProj);
+      devProjectRef.current = baseProj;
+      devProjectsByConvRef.current[conv.id] = baseProj;
+
+      if (!isVirtual && window.vortexDesktop?.isDesktop && window.vortexDesktop.devListProjectFiles) {
+        try {
+          const res = await window.vortexDesktop.devListProjectFiles(conv.projectPath);
+          if (
+            res.ok &&
+            activeConvIdRef.current === conv.id &&
+            activeTabRef.current === 'dev'
+          ) {
+            const hydrated: DevProjectInfo = { ...baseProj, files: res.files || [] };
+            devProjectsByConvRef.current[conv.id] = hydrated;
+            setDevProject(hydrated);
+            devProjectRef.current = hydrated;
+          }
+        } catch {
+          // ignore if folder is no longer readable
+        }
+      }
+    },
+    [resetDevWorkspaceUi]
+  );
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -612,11 +716,17 @@ function VortexWorkspace() {
 
   useEffect(() => {
     if (!authReady || !user) {
+      cancelActiveWorkspaceSession();
+      resetDevWorkspaceUi();
+      devProjectsByConvRef.current = {};
+      lastTabConvIdRef.current = { chat: null, dev: null };
       setProfile(DEFAULT_PROFILE);
       setApiKeys({});
       setPermissions([]);
       setConversations([]);
       setActiveConvId(null);
+      activeConvIdRef.current = null;
+      messagesRef.current = [];
       setMessages([]);
       stopLiveScreenShare();
       setLiveScreenActive(false);
@@ -656,11 +766,21 @@ function VortexWorkspace() {
         }
         if (convsRes.status === 'fulfilled') {
           setConversations(convsRes.value);
-          if (convsRes.value.length > 0) {
-            setActiveConvId(convsRes.value[0].id);
-          } else {
-            setActiveConvId(null);
+          const currentTabMode = activeTabRef.current;
+          const initialConv =
+            convsRes.value.find(
+              (c) => (c.mode === 'dev' ? 'dev' : 'chat') === currentTabMode
+            ) || null;
+          const nextId = initialConv ? initialConv.id : null;
+          lastTabConvIdRef.current[currentTabMode] = nextId;
+          activeConvIdRef.current = nextId;
+          setActiveConvId(nextId);
+          if (!nextId) {
+            messagesRef.current = [];
             setMessages([]);
+          }
+          if (currentTabMode === 'dev') {
+            void syncDevProjectForConversation(initialConv);
           }
         }
         if (cfgRes.status === 'fulfilled') {
@@ -718,7 +838,8 @@ function VortexWorkspace() {
 
   useEffect(() => {
     if (!user || !activeConvId) {
-      if (!sendingRef.current) setMessages([]);
+      messagesRef.current = [];
+      setMessages([]);
       return;
     }
     if (skipNextLoadConvIdRef.current === activeConvId) {
@@ -726,13 +847,32 @@ function VortexWorkspace() {
       return;
     }
     if (sendingRef.current) return;
+
+    const sessionAtLoad = workspaceSessionRef.current;
+    const convAtLoad = activeConvId;
+    messagesRef.current = [];
+    setMessages([]);
     let cancelled = false;
     (async () => {
       try {
-        const list = await loadMessages(user.uid, activeConvId);
-        if (!cancelled && !sendingRef.current) setMessages(list);
+        const list = await loadMessages(user.uid, convAtLoad);
+        if (
+          cancelled ||
+          sessionAtLoad !== workspaceSessionRef.current ||
+          activeConvIdRef.current !== convAtLoad
+        ) {
+          return;
+        }
+        messagesRef.current = list;
+        setMessages(list);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Erro ao carregar mensagens.', 'error');
+        if (
+          !cancelled &&
+          sessionAtLoad === workspaceSessionRef.current &&
+          activeConvIdRef.current === convAtLoad
+        ) {
+          showToast(err instanceof Error ? err.message : 'Erro ao carregar mensagens.', 'error');
+        }
       }
     })();
     return () => {
@@ -971,6 +1111,9 @@ function VortexWorkspace() {
       retryOptions?: { allowRetryAction?: boolean; attempt?: number }
     ) => {
       if (!user) return;
+      const sessionAtStart = workspaceSessionRef.current;
+      const isStaleFeedback = () =>
+        sessionAtStart !== workspaceSessionRef.current || activeConvIdRef.current !== convId;
       const tempId = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const controller = new AbortController();
       streamAbortRef.current = controller;
@@ -996,7 +1139,9 @@ function VortexWorkspace() {
             : 'Reportando resultado para a IA...',
         ],
       };
-      setMessages((prev) => [...prev, placeholder]);
+      if (!isStaleFeedback()) {
+        setMessages((prev) => [...prev, placeholder]);
+      }
 
       const reportText = [
         '[RESULTADO DA EXECUÇÃO NO PC]',
@@ -1077,9 +1222,11 @@ function VortexWorkspace() {
                 if (evName === 'delta' && typeof payload.text === 'string') {
                   finalText += payload.text;
                   const clean = stripLiveStreamingTokens(finalText);
-                  setMessages((prev) =>
-                    prev.map((m) => (m.id === tempId ? { ...m, content: clean } : m))
-                  );
+                  if (!isStaleFeedback()) {
+                    setMessages((prev) =>
+                      prev.map((m) => (m.id === tempId ? { ...m, content: clean } : m))
+                    );
+                  }
                 } else if (evName === 'done') {
                   if (typeof payload.text === 'string' && payload.text.trim()) {
                     finalText = payload.text;
@@ -1100,6 +1247,8 @@ function VortexWorkspace() {
         if (streamAbortRef.current === controller) streamAbortRef.current = null;
       }
 
+      if (isStaleFeedback()) return;
+
       const normRetry = retryAction ? normalizeExecutorActionClient(retryAction) : null;
       const validRetryCmd =
         Boolean(retryOptions?.allowRetryAction) && normRetry && normRetry.type === 'run_command'
@@ -1118,6 +1267,7 @@ function VortexWorkspace() {
         actionStatus: validRetryCmd ? 'pending' : 'none',
         action: validRetryCmd,
       });
+      if (isStaleFeedback()) return;
       setMessages((prev) => prev.map((m) => (m.id === tempId ? savedMsg : m)));
 
       // Any new retry install command ALWAYS asks for explicit new user confirmation
@@ -1125,17 +1275,22 @@ function VortexWorkspace() {
         const prep = window.vortexDesktop.prepareAction
           ? await window.vortexDesktop.prepareAction({ action: validRetryCmd })
           : { ok: true, confirmationId: undefined, blocked: false, error: undefined, safety: undefined };
+        if (isStaleFeedback()) return;
         if (!prep.ok && prep.blocked) {
           await updateMessageActionStatus(user.uid, convId, savedMsg.id, 'blocked');
-          setMessages((prev) =>
-            prev.map((m) => (m.id === savedMsg.id ? { ...m, actionStatus: 'blocked' } : m))
-          );
+          if (!isStaleFeedback()) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === savedMsg.id ? { ...m, actionStatus: 'blocked' } : m))
+            );
+          }
           const blockedMsg = await appendMessage(user.uid, convId, {
             role: 'assistant',
             content: prep.error || 'Comando alternativo bloqueado pela política de segurança.',
             actionStatus: 'none',
           });
-          setMessages((prev) => [...prev, blockedMsg]);
+          if (!isStaleFeedback()) {
+            setMessages((prev) => [...prev, blockedMsg]);
+          }
         } else {
           setPendingPermission({
             action: { ...validRetryCmd, ...(prep.safety ? { safety: prep.safety } : {}) },
@@ -1303,6 +1458,12 @@ function VortexWorkspace() {
 
   const handleStopEverything = useCallback(async () => {
     let didStop = false;
+    if (autoFixTimerRef.current !== null) {
+      window.clearTimeout(autoFixTimerRef.current);
+      autoFixTimerRef.current = null;
+      didStop = true;
+    }
+    devAutoFixAttemptRef.current = 0;
     if (streamAbortRef.current) {
       streamAbortRef.current.abort();
       streamAbortRef.current = null;
@@ -1537,6 +1698,10 @@ function VortexWorkspace() {
       }
 
       // Lock synchronously BEFORE any await to prevent double-submit / double API calls!
+      const requestSessionId = workspaceSessionRef.current;
+      const requestTab = activeTabRef.current;
+      const isStaleSession = () => requestSessionId !== workspaceSessionRef.current;
+
       sendingRef.current = true;
       setSending(true);
       const abortController = new AbortController();
@@ -1567,6 +1732,7 @@ function VortexWorkspace() {
         // NEVER grab live screen for trivial greetings ("oi", "hello", etc.)!
         if (!isTrivialInput && !currentAttachment && liveScreenRef.current && profile.activeModelHasVision) {
           const liveFrame = await grabLiveScreenFrame();
+          if (isStaleSession()) return;
           if (liveFrame.ok && liveFrame.base64) {
             currentAttachment = {
               name: 'tela-ao-vivo.jpg',
@@ -1585,7 +1751,7 @@ function VortexWorkspace() {
         const userText =
           text || `Analise o anexo "${currentAttachment?.name || 'arquivo'}", senhor.`;
 
-        const isDevMode = activeTabRef.current === 'dev' && !isVoiceMode;
+        const isDevMode = requestTab === 'dev' && !isVoiceMode;
 
         // ZERO-LLM fast path (#32): pause, resume, next, prev, volume, mute, repeat, restart, now_playing, "essa aí"
         const instantCmd =
@@ -1604,7 +1770,9 @@ function VortexWorkspace() {
               profile.activeModel,
               { mode: 'chat' }
             );
+            if (isStaleSession()) return;
             convIdFast = created.id;
+            lastTabConvIdRef.current.chat = convIdFast;
             skipNextLoadConvIdRef.current = convIdFast;
             activeConvIdRef.current = convIdFast;
             setConversations((prev) => [created, ...prev]);
@@ -1615,6 +1783,7 @@ function VortexWorkspace() {
             role: 'user',
             content: userText,
           });
+          if (isStaleSession()) return;
           const pendingPlaceholder: ChatMessage = {
             id: tempAssistantId,
             ownerId: user.uid,
@@ -1692,6 +1861,7 @@ function VortexWorkspace() {
             content: replyText,
             actionStatus: 'none',
           });
+          if (isStaleSession()) return;
           setMessages((prev) =>
             prev.map((m) =>
               m.id === tempAssistantId ? { ...savedReply, streaming: false, activityLog: stepLogs } : m
@@ -1699,6 +1869,7 @@ function VortexWorkspace() {
           );
           if (isVoiceMode && !aiCallMutedRef.current) {
             setLastSpokenReply(replyText);
+            setIsPreparingAiSpeech(true);
             void speakText({
               text: replyText,
               provider: profile.voiceProvider,
@@ -1707,13 +1878,21 @@ function VortexWorkspace() {
                   ? ''
                   : apiKeys[profile.voiceProvider as ApiKeyProviderId]?.apiKey || '',
               voiceId: profile.voiceId,
-              onStart: () => setIsAiSpeaking(true),
+              onStart: () => {
+                setIsPreparingAiSpeech(false);
+                setIsAiSpeaking(true);
+              },
               onAudioLevel: (lvl) => setAiAudioLevel(lvl),
               onEnd: () => {
+                setIsPreparingAiSpeech(false);
                 setIsAiSpeaking(false);
                 setAiAudioLevel(0);
               },
-              onError: (msg) => setVoiceCallError(msg),
+              onError: (msg) => {
+                setIsPreparingAiSpeech(false);
+                setIsAiSpeaking(false);
+                setVoiceCallError(msg);
+              },
               onVoiceFallbackToText: (reason) => setVoiceCallError(reason),
             });
           }
@@ -1804,6 +1983,7 @@ function VortexWorkspace() {
             ).slice(0, 4);
 
             for (const p of candidatePaths) {
+              if (isStaleSession()) return;
               if (currentDevProj.isDesktopFolder && window.vortexDesktop?.devReadProjectFile) {
                 try {
                   const rd = await window.vortexDesktop.devReadProjectFile(currentDevProj.path, p);
@@ -1826,8 +2006,10 @@ function VortexWorkspace() {
           };
         }
 
+        if (isStaleSession()) return;
+
         // Persist conversation + user message in PARALLEL with starting the AI stream
-        const persistUserPromise = (async () => {
+        const persistUserPromise = (async (): Promise<string | null> => {
           let targetConvId = activeConvIdRef.current;
           if (!targetConvId) {
             const title = (text || currentAttachment?.name || (isDevMode ? 'Novo projeto' : 'Nova conversa')).slice(0, 48);
@@ -1843,7 +2025,11 @@ function VortexWorkspace() {
                   : {}),
               }
             );
+            if (isStaleSession()) return null;
             targetConvId = created.id;
+            if (isDevMode && currentDevProj) {
+              devProjectsByConvRef.current[targetConvId] = currentDevProj;
+            }
             lastTabConvIdRef.current[isDevMode ? 'dev' : 'chat'] = targetConvId;
             skipNextLoadConvIdRef.current = targetConvId;
             activeConvIdRef.current = targetConvId;
@@ -1862,6 +2048,7 @@ function VortexWorkspace() {
             localImagePreview:
               currentAttachment?.kind === 'image' ? currentAttachment.dataUrl : undefined,
           });
+          if (isStaleSession()) return null;
 
           setMessages((prev) => prev.map((m) => (m.id === tempUserId ? savedUser : m)));
           messagesRef.current = messagesRef.current.map((m) =>
@@ -1894,7 +2081,7 @@ function VortexWorkspace() {
           : { provider: profile.activeProvider, model: profile.activeModel };
         const requestModel = effectiveDevChoice.model;
 
-        if (isDevMode) {
+        if (isDevMode && !isStaleSession()) {
           const initProgress: DevProgressItem[] = [
             { label: t.devProgressPlanning, status: 'active' },
           ];
@@ -1946,6 +2133,7 @@ function VortexWorkspace() {
         });
 
         const convId = await persistUserPromise;
+        if (isStaleSession() || !convId) return;
 
         if (!res.ok || !res.body) {
           throw new Error(`Falha na conexão com o servidor (HTTP ${res.status}).`);
@@ -1964,12 +2152,21 @@ function VortexWorkspace() {
         let streamError = '';
 
         const updatePlaceholder = (patch: Partial<ChatMessage>) => {
+          if (isStaleSession()) return;
           setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? { ...m, ...patch } : m)));
         };
 
         while (true) {
+          if (isStaleSession()) {
+            try {
+              await reader.cancel();
+            } catch {
+              // ignore
+            }
+            return;
+          }
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done || isStaleSession()) break;
           buffer += decoder.decode(value, { stream: true });
 
           let sepIdx: number;
@@ -2064,6 +2261,7 @@ function VortexWorkspace() {
           }
         }
         clearResponseTimeout();
+        if (isStaleSession()) return;
 
         if (streamError && !streamedText) {
           setMessages((prev) =>
@@ -2087,6 +2285,7 @@ function VortexWorkspace() {
             setLastSpokenReply(`${t.cannotReplyPrefix}: ${streamError}`);
           }
           if (isVoiceMode && !aiCallMutedRef.current) {
+            setIsPreparingAiSpeech(true);
             void speakText({
               text: `${t.cannotReplyPrefix}: ${streamError}`,
               provider: profile.voiceProvider,
@@ -2096,13 +2295,21 @@ function VortexWorkspace() {
                   : apiKeys[profile.voiceProvider as ApiKeyProviderId]?.apiKey || '',
               voiceId: profile.voiceId,
               language: detectTextLanguage(streamError, language),
-              onStart: () => setIsAiSpeaking(true),
+              onStart: () => {
+                setIsPreparingAiSpeech(false);
+                setIsAiSpeaking(true);
+              },
               onAudioLevel: (lvl) => setAiAudioLevel(lvl),
               onEnd: () => {
+                setIsPreparingAiSpeech(false);
                 setIsAiSpeaking(false);
                 setAiAudioLevel(0);
               },
-              onError: (msg) => setVoiceCallError(msg),
+              onError: (msg) => {
+                setIsPreparingAiSpeech(false);
+                setIsAiSpeaking(false);
+                setVoiceCallError(msg);
+              },
               onVoiceFallbackToText: (reason) => setVoiceCallError(reason),
             });
           }
@@ -2143,6 +2350,7 @@ function VortexWorkspace() {
                   content: f.content,
                 }))
               );
+              if (isStaleSession()) return;
               if (applyRes.ok && Array.isArray(applyRes.results)) {
                 appliedDevChanges = applyRes.results;
               } else {
@@ -2150,8 +2358,16 @@ function VortexWorkspace() {
               }
               if (window.vortexDesktop.devListProjectFiles) {
                 const listed = await window.vortexDesktop.devListProjectFiles(proj.path);
+                if (isStaleSession()) return;
                 if (listed.ok) {
-                  setDevProject((prev) => (prev ? { ...prev, files: listed.files } : prev));
+                  setDevProject((prev) => {
+                    const updated = prev ? { ...prev, files: listed.files } : prev;
+                    if (updated) {
+                      devProjectRef.current = updated;
+                      devProjectsByConvRef.current[convId] = updated;
+                    }
+                    return updated;
+                  });
                 }
               }
             } else {
@@ -2166,6 +2382,7 @@ function VortexWorkspace() {
                 proj = virtualProj;
                 setDevProject(virtualProj);
                 devProjectRef.current = virtualProj;
+                devProjectsByConvRef.current[convId] = virtualProj;
               }
               const nextVirtual = { ...webVirtualFilesRef.current };
               const results: DevFileChange[] = [];
@@ -2207,9 +2424,12 @@ function VortexWorkspace() {
                   size: new Blob([nextVirtual[p]]).size,
                   isDirectory: false,
                 }));
-              setDevProject((prev) =>
-                prev ? { ...prev, files: virtualEntries } : { ...proj!, files: virtualEntries }
-              );
+              setDevProject((prev) => {
+                const updated = prev ? { ...prev, files: virtualEntries } : { ...proj!, files: virtualEntries };
+                devProjectRef.current = updated;
+                devProjectsByConvRef.current[convId] = updated;
+                return updated;
+              });
             }
 
             if (appliedDevChanges.length > 0) {
@@ -2241,6 +2461,7 @@ function VortexWorkspace() {
               const bundled = buildIsolatedPreviewBundle(webVirtualFilesRef.current);
               compileRes = { ...bundled, mode: 'virtual' };
             }
+            if (isStaleSession()) return;
 
             if (compileRes.ok) {
               devAutoFixAttemptRef.current = 0;
@@ -2343,6 +2564,7 @@ function VortexWorkspace() {
         // Start TTS IMMEDIATELY on voice mode without waiting for Firestore round-trip!
         if (isVoiceMode && !aiCallMutedRef.current) {
           setCallLiveStatus('Gerando voz...');
+          setIsPreparingAiSpeech(true);
           const voiceKey =
             profile.voiceProvider === 'browser'
               ? ''
@@ -2353,18 +2575,22 @@ function VortexWorkspace() {
             apiKey: voiceKey,
             voiceId: profile.voiceId,
             onStart: () => {
+              setIsPreparingAiSpeech(false);
               setIsAiSpeaking(true);
               setSpeakingMsgId(tempAssistantId);
               setCallLiveStatus('Vortex Code falando...');
             },
             onAudioLevel: (lvl) => setAiAudioLevel(lvl),
             onEnd: () => {
+              setIsPreparingAiSpeech(false);
               setIsAiSpeaking(false);
               setAiAudioLevel(0);
               setSpeakingMsgId((prev) => (prev === tempAssistantId ? null : prev));
               setCallLiveStatus('');
             },
             onError: (msg) => {
+              setIsPreparingAiSpeech(false);
+              setIsAiSpeaking(false);
               setVoiceCallError(msg);
               showToast(msg, 'error');
             },
@@ -2380,6 +2606,7 @@ function VortexWorkspace() {
           action: finalAction,
           actionStatus: finalAction ? 'pending' : 'none',
         });
+        if (isStaleSession()) return;
 
         const enrichedMsg: ChatMessage = {
           ...aiMsg,
@@ -2394,6 +2621,9 @@ function VortexWorkspace() {
         };
 
         setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? enrichedMsg : m)));
+        messagesRef.current = messagesRef.current.map((m) =>
+          m.id === tempAssistantId ? enrichedMsg : m
+        );
         setSpeakingMsgId((prev) => (prev === tempAssistantId ? aiMsg.id : prev));
 
         void touchConversation(user.uid, convId, {
@@ -2401,8 +2631,11 @@ function VortexWorkspace() {
           model: requestModel,
         });
 
-        if (pendingAutoFixPrompt) {
-          window.setTimeout(() => {
+        if (pendingAutoFixPrompt && !isStaleSession()) {
+          autoFixTimerRef.current = window.setTimeout(() => {
+            autoFixTimerRef.current = null;
+            if (requestSessionId !== workspaceSessionRef.current) return;
+            if (activeTabRef.current !== 'dev') return;
             void sendMessageCoreRef.current?.(pendingAutoFixPrompt);
           }, 150);
         }
@@ -2541,6 +2774,7 @@ function VortexWorkspace() {
         }
       } catch (err) {
         clearResponseTimeout();
+        if (isStaleSession()) return;
         if (timedOutByClient) {
           const timeoutMsg = t.timeoutError;
           setMessages((prev) =>
@@ -2597,8 +2831,10 @@ function VortexWorkspace() {
       } finally {
         clearResponseTimeout();
         if (streamAbortRef.current === abortController) streamAbortRef.current = null;
-        sendingRef.current = false;
-        setSending(false);
+        if (!isStaleSession()) {
+          sendingRef.current = false;
+          setSending(false);
+        }
       }
     },
     [
@@ -2630,6 +2866,7 @@ function VortexWorkspace() {
 
   const handleVoiceCallClose = useCallback(() => {
     stopSpeaking();
+    setIsPreparingAiSpeech(false);
     setIsAiSpeaking(false);
     setAiAudioLevel(0);
     setSpeakingMsgId(null);
@@ -2645,6 +2882,7 @@ function VortexWorkspace() {
   );
 
   const handleStopAiAudio = useCallback(() => {
+    setIsPreparingAiSpeech(false);
     setIsAiSpeaking(false);
     setAiAudioLevel(0);
     setSpeakingMsgId(null);
@@ -3033,46 +3271,110 @@ function VortexWorkspace() {
   };
 
   const handleSwitchTab = (nextTab: WorkspaceMode) => {
-    if (nextTab === activeTab) return;
-    lastTabConvIdRef.current[activeTab] = activeConvId;
+    if (nextTab === activeTabRef.current) return;
+    // Forget any in-flight work/streams from the tab being left
+    cancelActiveWorkspaceSession();
+    lastTabConvIdRef.current[activeTabRef.current] = activeConvIdRef.current;
+
+    activeTabRef.current = nextTab;
     setActiveTab(nextTab);
     setPlusMenuOpen(false);
     setOpenConvMenuId(null);
+    setSidebarOpen(false);
+
     const savedId = lastTabConvIdRef.current[nextTab];
     const matchingSaved = savedId
       ? conversations.find((c) => c.id === savedId && (c.mode === 'dev' ? 'dev' : 'chat') === nextTab)
       : undefined;
-    if (matchingSaved) {
-      setActiveConvId(matchingSaved.id);
+    const targetConv =
+      matchingSaved ||
+      conversations.find((c) => (c.mode === 'dev' ? 'dev' : 'chat') === nextTab) ||
+      null;
+
+    // Immediately wipe visible messages & old Dev UI so nothing leaks across tabs
+    messagesRef.current = [];
+    setMessages([]);
+    activeConvIdRef.current = targetConv?.id || null;
+    setActiveConvId(targetConv?.id || null);
+
+    if (nextTab === 'dev') {
+      void syncDevProjectForConversation(targetConv);
     } else {
-      const firstOfMode = conversations.find((c) => (c.mode === 'dev' ? 'dev' : 'chat') === nextTab);
-      setActiveConvId(firstOfMode?.id || null);
-      if (!firstOfMode) setMessages([]);
+      resetDevWorkspaceUi();
+    }
+  };
+
+  const handleSelectConversation = (conv: Conversation) => {
+    const convMode: WorkspaceMode = conv.mode === 'dev' ? 'dev' : 'chat';
+    if (
+      conv.id === activeConvIdRef.current &&
+      convMode === activeTabRef.current
+    ) {
+      setSidebarOpen(false);
+      setOpenConvMenuId(null);
+      return;
+    }
+
+    cancelActiveWorkspaceSession();
+    activeTabRef.current = convMode;
+    setActiveTab(convMode);
+    setPlusMenuOpen(false);
+    setOpenConvMenuId(null);
+    setSidebarOpen(false);
+
+    messagesRef.current = [];
+    setMessages([]);
+    activeConvIdRef.current = conv.id;
+    setActiveConvId(conv.id);
+    lastTabConvIdRef.current[convMode] = conv.id;
+
+    if (convMode === 'dev') {
+      void syncDevProjectForConversation(conv);
+    } else {
+      resetDevWorkspaceUi();
     }
   };
 
   const handleNewChat = () => {
+    cancelActiveWorkspaceSession();
     setPlusMenuOpen(false);
-    setActiveConvId(null);
-    lastTabConvIdRef.current[activeTab] = null;
-    setMessages([]);
+    setOpenConvMenuId(null);
     setSidebarOpen(false);
+    activeConvIdRef.current = null;
+    setActiveConvId(null);
+    lastTabConvIdRef.current[activeTabRef.current] = null;
+    messagesRef.current = [];
+    setMessages([]);
+    resetDevWorkspaceUi();
   };
 
   const handleCreateProject = async () => {
+    cancelActiveWorkspaceSession();
+    const sessionAtStart = workspaceSessionRef.current;
+    if (activeTabRef.current !== 'dev') {
+      lastTabConvIdRef.current[activeTabRef.current] = activeConvIdRef.current;
+    }
     setPlusMenuOpen(false);
+    setOpenConvMenuId(null);
     setSidebarOpen(false);
-    setActiveTab('dev');
     activeTabRef.current = 'dev';
+    setActiveTab('dev');
+    resetDevWorkspaceUi();
+    messagesRef.current = [];
+    setMessages([]);
+    activeConvIdRef.current = null;
+    setActiveConvId(null);
 
     const desktop = window.vortexDesktop;
     if (desktop?.isDesktop && desktop.devSelectProjectFolder) {
       const res = await desktop.devSelectProjectFolder();
+      if (sessionAtStart !== workspaceSessionRef.current) return;
       if (res.cancelled) return;
       if (!res.ok || !res.path) {
         showToast(res.error || 'Não foi possível abrir a pasta do projeto.', 'error');
         return;
       }
+
       const nextProj: DevProjectInfo = {
         name: res.name || 'projeto',
         path: res.path,
@@ -3081,10 +3383,6 @@ function VortexWorkspace() {
       };
       setDevProject(nextProj);
       devProjectRef.current = nextProj;
-      setDevLatestChanges({});
-      setDevSelectedPath(null);
-      setDevSelectedContent('');
-      setDevPanelOpen(false);
 
       if (user) {
         const created = await createConversation(
@@ -3094,12 +3392,16 @@ function VortexWorkspace() {
           profile.activeModel,
           { mode: 'dev', projectName: nextProj.name, projectPath: nextProj.path }
         );
+        if (sessionAtStart !== workspaceSessionRef.current) return;
+        devProjectsByConvRef.current[created.id] = nextProj;
         skipNextLoadConvIdRef.current = created.id;
         lastTabConvIdRef.current.dev = created.id;
+        activeConvIdRef.current = created.id;
         setConversations((prev) =>
           [created, ...prev].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
         );
         setActiveConvId(created.id);
+        messagesRef.current = [];
         setMessages([]);
       }
       showToast(`Projeto aberto: ${nextProj.name}`);
@@ -3110,8 +3412,14 @@ function VortexWorkspace() {
   };
 
   const handleCreateWebProject = async (projectName: string) => {
+    cancelActiveWorkspaceSession();
+    const sessionAtStart = workspaceSessionRef.current;
     setCreateProjectModalOpen(false);
-    webVirtualFilesRef.current = {};
+    setPlusMenuOpen(false);
+    setOpenConvMenuId(null);
+    setSidebarOpen(false);
+    resetDevWorkspaceUi();
+
     const nextProj: DevProjectInfo = {
       name: projectName,
       path: `virtual://${projectName}`,
@@ -3120,12 +3428,12 @@ function VortexWorkspace() {
     };
     setDevProject(nextProj);
     devProjectRef.current = nextProj;
-    setDevLatestChanges({});
-    setDevSelectedPath(null);
-    setDevSelectedContent('');
-    setDevPanelOpen(false);
-    setActiveTab('dev');
     activeTabRef.current = 'dev';
+    setActiveTab('dev');
+    messagesRef.current = [];
+    setMessages([]);
+    activeConvIdRef.current = null;
+    setActiveConvId(null);
 
     if (user) {
       const created = await createConversation(
@@ -3135,12 +3443,16 @@ function VortexWorkspace() {
         profile.activeModel,
         { mode: 'dev', projectName, projectPath: nextProj.path }
       );
+      if (sessionAtStart !== workspaceSessionRef.current) return;
+      devProjectsByConvRef.current[created.id] = nextProj;
       skipNextLoadConvIdRef.current = created.id;
       lastTabConvIdRef.current.dev = created.id;
+      activeConvIdRef.current = created.id;
       setConversations((prev) =>
         [created, ...prev].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
       );
       setActiveConvId(created.id);
+      messagesRef.current = [];
       setMessages([]);
     }
     showToast(`Projeto criado: ${projectName}`);
@@ -3697,11 +4009,16 @@ function VortexWorkspace() {
     setDeleteConfirmConv(null);
     if (!user || !target) return;
     await deleteConversation(user.uid, target.id);
+    delete devProjectsByConvRef.current[target.id];
     setConversations((prev) => prev.filter((c) => c.id !== target.id));
     if (activeConvId === target.id) {
+      cancelActiveWorkspaceSession();
+      activeConvIdRef.current = null;
       setActiveConvId(null);
+      messagesRef.current = [];
       setMessages([]);
       lastTabConvIdRef.current[activeTab] = null;
+      resetDevWorkspaceUi();
     }
   };
 
@@ -3729,7 +4046,11 @@ function VortexWorkspace() {
   }
 
   const isAdmin = (user.email || '').toLowerCase() === ADMIN_EMAIL;
-  const activeConv = conversations.find((c) => c.id === activeConvId);
+  const rawActiveConv = conversations.find((c) => c.id === activeConvId);
+  const activeConv =
+    rawActiveConv && (rawActiveConv.mode === 'dev' ? 'dev' : 'chat') === activeTab
+      ? rawActiveConv
+      : undefined;
   const providerDisplay =
     profile.activeProvider === 'free_gemini'
       ? t.providerFree
@@ -3895,9 +4216,7 @@ function VortexWorkspace() {
                       data-conv-menu-root
                       onClick={() => {
                         if (isRenaming) return;
-                        setActiveConvId(conv.id);
-                        lastTabConvIdRef.current[activeTab] = conv.id;
-                        setSidebarOpen(false);
+                        handleSelectConversation(conv);
                       }}
                       className={`group relative flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors ${
                         conv.id === activeConvId
@@ -5111,7 +5430,7 @@ function VortexWorkspace() {
         modelName={displayedModelName}
         isAiSpeaking={isAiSpeaking}
         aiAudioLevel={aiAudioLevel}
-        isThinking={sending}
+        isThinking={sending || isPreparingAiSpeech || Boolean(runningActionId)}
         liveStatus={callLiveStatus}
         lastAiReply={lastSpokenReply}
         voiceError={voiceCallError}
