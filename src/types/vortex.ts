@@ -1,5 +1,5 @@
 export const ADMIN_EMAIL = 'brender2028@gmail.com';
-export const EXTENSION_VERSION = '1.1.0';
+export const EXTENSION_VERSION = '1.2.0';
 
 export type ChatProviderId =
   | 'free_gemini'
@@ -362,7 +362,27 @@ export interface VortexDesktopBridge {
   systemPower: (mode: 'shutdown' | 'restart' | 'sleep' | 'lock') => Promise<{ ok: boolean; error?: string }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   captureScreen: () => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
-  sendBrowserCommand: (payload: Record<string, unknown>) => Promise<{ ok: boolean; message: string }>;
+  sendBrowserCommand: (payload: Record<string, unknown>) => Promise<{
+    ok: boolean;
+    message?: string;
+    confirmed?: boolean;
+    playing?: boolean;
+    title?: string;
+    url?: string;
+    source?: string;
+    error?: string;
+  }>;
+  playMusic: (input: { platform: 'spotify' | 'youtube'; query: string }) => Promise<{
+    ok: boolean;
+    confirmed: boolean;
+    source: 'spotify' | 'youtube' | 'none';
+    fallbackFrom?: 'spotify';
+    spotifyReason?: string;
+    title?: string;
+    url?: string;
+    message?: string;
+    error?: string;
+  }>;
   setFloatingPanel: (enabled: boolean) => Promise<void>;
   setBackgroundMode: (enabled: boolean) => Promise<void>;
   setAuthState?: (signedIn: boolean) => Promise<void>;

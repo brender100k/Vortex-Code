@@ -233,36 +233,75 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
       ? action.payload
       : `https://www.youtube.com/results?search_query=${encodeURIComponent(action.payload)}`;
 
+    if (desktop?.isDesktop && desktop.playMusic) {
+      const res = await desktop.playMusic({ platform: 'youtube', query: action.payload });
+      if (res.ok && res.confirmed) {
+        const label = res.title || action.payload;
+        return {
+          ok: true,
+          summary: `CONFIRMADO: tocando **${label}** no YouTube agora, senhor.`,
+        };
+      }
+      return {
+        ok: false,
+        summary:
+          res.error ||
+          `Não consegui confirmar que "${action.payload}" começou a tocar no YouTube. Verifique se a extensão Vortex Code Bridge v1.2.0 está instalada e conectada.`,
+      };
+    }
+
     if (desktop?.isDesktop) {
       const ext = await desktop.sendBrowserCommand({ type: 'youtube_play', query: action.payload });
-      if (ext.ok) {
-        return { ok: true, summary: `Enviei "${action.payload}" para o YouTube pela extensão, senhor.` };
+      if (ext.ok && ext.confirmed) {
+        return { ok: true, summary: `CONFIRMADO: tocando **${ext.title || action.payload}** no YouTube, senhor.` };
       }
-      await openUrl(url);
-      return { ok: true, summary: `Abri "${action.payload}" no YouTube, senhor.` };
+      return {
+        ok: false,
+        summary: ext.error || ext.message || 'Extensão não confirmou a reprodução no YouTube.',
+      };
     }
 
     await openUrl(url);
-    return { ok: true, summary: `Abri o YouTube buscando "${action.payload}", senhor.` };
+    return {
+      ok: false,
+      summary: `Abri a busca por "${action.payload}" no YouTube (no navegador não consigo confirmar o play automático — instale o app desktop + extensão v1.2.0).`,
+    };
   }
 
   if (action.type === 'spotify_play') {
     const isUrl = /^https?:\/\//i.test(action.payload);
-    const spotifyAppUri = action.payload.startsWith('spotify:')
-      ? action.payload
-      : `spotify:search:${encodeURIComponent(action.payload)}`;
     const webUrl = isUrl
       ? action.payload
       : `https://open.spotify.com/search/${encodeURIComponent(action.payload)}`;
 
-    if (desktop?.isDesktop) {
-      // Open directly inside Spotify desktop app on Windows!
-      await openUrl(spotifyAppUri);
-      return { ok: true, summary: `Abri "${action.payload}" direto no app Spotify, senhor.` };
+    if (desktop?.isDesktop && desktop.playMusic) {
+      const res = await desktop.playMusic({ platform: 'spotify', query: action.payload });
+      if (res.ok && res.confirmed) {
+        const label = res.title || action.payload;
+        if (res.source === 'youtube' && res.fallbackFrom === 'spotify') {
+          return {
+            ok: true,
+            summary: `CONFIRMADO: não consegui iniciar a faixa no Spotify (${res.spotifyReason || 'falha ao dar play'}), então abri e dei play no YouTube pela extensão. Tocando **${label}**, senhor.`,
+          };
+        }
+        return {
+          ok: true,
+          summary: `CONFIRMADO: tocando **${label}** no Spotify agora, senhor.`,
+        };
+      }
+      return {
+        ok: false,
+        summary:
+          res.error ||
+          `Não foi possível confirmar que "${action.payload}" começou a tocar no Spotify nem no YouTube.`,
+      };
     }
 
     await openUrl(webUrl);
-    return { ok: true, summary: `Abri "${action.payload}" no Spotify, senhor.` };
+    return {
+      ok: false,
+      summary: `Abri "${action.payload}" no Spotify Web (na versão web não consigo confirmar o início da faixa; use o app desktop Windows).`,
+    };
   }
 
   if (action.type === 'run_command' || action.type === 'powershell') {
@@ -331,7 +370,7 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     }
     return {
       ok: true,
-      summary: 'Autorizado, senhor. Instale a extensão v1.1.0 no Opera GX, Chrome ou Edge e abra o Vortex Code desktop.',
+      summary: 'Autorizado, senhor. Instale a extensão v1.2.0 no Opera GX, Chrome ou Edge e abra o Vortex Code desktop.',
     };
   }
 

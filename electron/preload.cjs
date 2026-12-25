@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
   openExternal: (url) => ipcRenderer.invoke('vortex:open-external', url),
   captureScreen: () => ipcRenderer.invoke('vortex:capture-screen'),
   sendBrowserCommand: (payload) => ipcRenderer.invoke('vortex:browser-command', payload),
+  playMusic: (input) => ipcRenderer.invoke('vortex:music-play', input),
   setFloatingPanel: (enabled) => ipcRenderer.invoke('vortex:set-floating', enabled),
   setBackgroundMode: (enabled) => ipcRenderer.invoke('vortex:set-background', enabled),
   setAuthState: (signedIn) => ipcRenderer.invoke('vortex:set-auth-state', signedIn),

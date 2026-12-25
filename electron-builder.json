@@ -10,6 +10,7 @@
   "files": [
     "dist/**/*",
     "electron/**/*",
+    "extension/**/*",
     "package.json",
     "firebase-applet-config.json",
     "node_modules/ws/**/*",

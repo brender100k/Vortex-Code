@@ -935,6 +935,12 @@ function VortexWorkspace() {
       statusTag: 'allowed_once' | 'allowed_always'
     ) => {
       if (!user) return;
+      if (action.type === 'spotify_play' || action.type === 'youtube_play') {
+        await updateMessageActionStatus(user.uid, convId, messageId, 'running');
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'running' } : m))
+        );
+      }
       const result = await executeVortexAction(action);
       const finalStatus = result.ok ? 'executed' : 'failed';
       await updateMessageActionStatus(user.uid, convId, messageId, finalStatus);
@@ -1458,17 +1464,22 @@ function VortexWorkspace() {
             }
           } else {
             // Other actions (open_url, youtube_play, spotify_play, close_app, etc.)
+            const isDirectMusic =
+              window.vortexDesktop?.isDesktop &&
+              (finalAction!.type === 'spotify_play' || finalAction!.type === 'youtube_play');
             const hasAlways = permissionsRef.current.some(
               (p) => p.actionKey === finalAction!.type && p.decision === 'always'
             );
-            if (hasAlways && !effectiveSourceMeta.tainted) {
-              setCallLiveStatus(`Executando: ${finalAction.title}`);
-              await runActionAndRecord(convId, aiMsg.id, finalAction, 'allowed_always');
-            } else if (effectiveSourceMeta.tainted) {
+            if (effectiveSourceMeta.tainted) {
               await updateMessageActionStatus(user.uid, convId, aiMsg.id, 'blocked');
               setMessages((prev) =>
                 prev.map((m) => (m.id === aiMsg.id ? { ...m, actionStatus: 'blocked' } : m))
               );
+            } else if (isDirectMusic || hasAlways) {
+              setCallLiveStatus(
+                isDirectMusic ? `Iniciando: ${finalAction.title}` : `Executando: ${finalAction.title}`
+              );
+              await runActionAndRecord(convId, aiMsg.id, finalAction, 'allowed_always');
             } else {
               setPendingPermission({
                 action: finalAction,

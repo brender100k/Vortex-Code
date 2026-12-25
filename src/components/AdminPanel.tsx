@@ -147,7 +147,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ user }) => {
             type="text"
             value={config.announcement}
             onChange={(e) => setConfig((prev) => ({ ...prev, announcement: e.target.value }))}
-            placeholder="Ex.: Nova atualização da extensão v1.1.0 disponível!"
+            placeholder="Ex.: Nova atualização da extensão v1.2.0 disponível!"
             className="w-full rounded-lg border border-[#2A2D35] bg-[#0F1012] px-3 py-2 text-xs text-[#F2F3F5] placeholder-[#5B6370]"
           />
         </div>

@@ -203,7 +203,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!open) return null;
 
-  const verifyAndSave = async (providerId: ApiKeyProviderId) => {
+  const verifyAndSave = async (providerId: ApiKeyProviderId, forChatModels = false) => {
     const rawKey = (draftKeys[providerId] || '').trim();
     if (!rawKey) {
       setFeedback((prev) => ({
@@ -247,15 +247,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ...prev,
         [providerId]: {
           kind: 'ok',
-          text: `Chave real verificada e salva na conta! (${items.length} ${
-            providerId === 'cartesia' || providerId === 'elevenlabs' || providerId === 'gemini_voice'
-              ? 'vozes liberadas'
-              : 'modelos disponíveis'
-          })`,
+          text: forChatModels
+            ? 'Chave real verificada e salva na conta! Os 2 modelos Gemini acima (Gemini Flash e Gemini Flash Lite) estão liberados.'
+            : `Chave real verificada e salva na conta! (${items.length} ${
+                providerId === 'cartesia' || providerId === 'elevenlabs' || providerId === 'gemini_voice'
+                  ? 'vozes liberadas'
+                  : 'modelos disponíveis'
+              })`,
         },
       }));
 
       if (
+        !forChatModels &&
         (providerId === 'cartesia' || providerId === 'elevenlabs' || providerId === 'gemini_voice') &&
         items.length > 0
       ) {
@@ -306,7 +309,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const renderApiKeyCard = (meta: ProviderCatalogMeta, isChat: boolean) => {
+  const renderApiKeyCard = (
+    meta: ProviderCatalogMeta,
+    isChat: boolean,
+    options?: { forChatModelsOnly?: boolean }
+  ) => {
+    const forChatModelsOnly = Boolean(options?.forChatModelsOnly);
     const saved = apiKeys[meta.id];
     const draft = draftKeys[meta.id] || '';
     const isBusy = busyProvider === meta.id;
@@ -381,7 +389,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => void verifyAndSave(meta.id)}
+              onClick={() => void verifyAndSave(meta.id, forChatModelsOnly)}
               disabled={isBusy}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E53935] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] disabled:opacity-60 whitespace-nowrap shrink-0"
             >
@@ -435,7 +443,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         )}
 
-        {saved && !isChat && (
+        {saved && forChatModelsOnly && (
+          <div className="mt-3 border-t border-[#22252C] pt-3">
+            <p className="text-xs text-[#86EFAC]">
+              Chave ativa para os 2 modelos Gemini acima (Gemini Flash e Gemini Flash Lite). Basta
+              clicar no modelo que quiser usar.
+            </p>
+          </div>
+        )}
+
+        {saved && !isChat && !forChatModelsOnly && (
           <div className="mt-3 border-t border-[#22252C] pt-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-medium text-[#A4ACB8]">
@@ -611,17 +628,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <div className="pt-2">
                   <p className="mb-2 text-xs font-medium text-[#A4ACB8]">
-                    Chave gratuita Google AI Studio (desbloqueia os 2 modelos Gemini acima + 3 vozes Gemini no app Windows)
+                    Chave gratuita Google AI Studio (para os 2 modelos Gemini de IA acima)
                   </p>
                   {VOICE_PROVIDERS.filter((v) => v.id === 'gemini_voice').map((meta) =>
                     renderApiKeyCard(
                       {
                         ...meta,
-                        name: 'Google AI Studio (Gemini)',
+                        name: 'Google AI Studio (Modelos Gemini)',
                         description:
-                          'Pegue sua chave gratuita no AI Studio e cole aqui para usar Gemini Flash, Gemini Flash Lite e 3 vozes Gemini no app Windows (.exe).',
+                          'Pegue sua chave gratuita no AI Studio e cole aqui para ativar os modelos Gemini Flash e Gemini Flash Lite no chat e no app Windows (.exe).',
+                        keyPlaceholder: 'AIza... ou AQ...',
                       },
-                      false
+                      false,
+                      { forChatModelsOnly: true }
                     )
                   )}
                 </div>
