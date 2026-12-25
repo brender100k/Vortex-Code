@@ -388,6 +388,27 @@ export interface VortexDesktopBridge {
   setAuthState?: (signedIn: boolean) => Promise<void>;
   syncFloatingState?: (state: { hasVision: boolean; liveScreenActive: boolean }) => void;
   getExtensionStatus: () => Promise<{ connected: boolean; clients: number; version?: string }>;
+  onExtensionStatusChange?: (
+    callback: (status: { connected: boolean; clients: number; version?: string }) => void
+  ) => () => void;
+  getAiStudioKeyStatus?: () => Promise<{
+    hasKey: boolean;
+    verified: boolean;
+    maskedKey: string;
+    encryptionAvailable: boolean;
+  }>;
+  verifyAndSaveAiStudioKey?: (apiKey: string) => Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+    maskedKey?: string;
+    hasKey?: boolean;
+    verified?: boolean;
+    encryptionAvailable?: boolean;
+    flashModel?: string;
+    flashLiteModel?: string;
+  }>;
+  removeAiStudioKey?: () => Promise<{ ok: boolean }>;
   applyWindowsCursor?: (
     curBase64: string,
     cursorId: string

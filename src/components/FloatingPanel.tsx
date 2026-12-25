@@ -1,6 +1,12 @@
 import React, { useRef, useState } from 'react';
-import { Camera, GripVertical, Lock, Mic, MicOff, X } from 'lucide-react';
-import { createSpeechRecognizer } from '../lib/speech';
+import { Camera, GripVertical, Loader2, Lock, Mic, MicOff, X } from 'lucide-react';
+import {
+  createSpeechRecognizer,
+  isDesktopElectron,
+  startAudioRecording,
+  transcribeAudioBlob,
+  type RecordedAudioSession,
+} from '../lib/speech';
 
 interface FloatingPanelProps {
   visible: boolean;
@@ -8,6 +14,10 @@ interface FloatingPanelProps {
   initialY: number;
   hasVision: boolean;
   liveScreenActive: boolean;
+  groqApiKey?: string;
+  geminiApiKey?: string;
+  hasGeminiKey?: boolean;
+  preferredSttProvider?: 'groq' | 'gemini';
   onMoveEnd: (x: number, y: number) => void;
   onClose: () => void;
   onQuickVoiceSend: (text: string) => void;
@@ -20,6 +30,10 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
   initialY,
   hasVision,
   liveScreenActive,
+  groqApiKey,
+  geminiApiKey,
+  hasGeminiKey,
+  preferredSttProvider,
   onMoveEnd,
   onClose,
   onQuickVoiceSend,
@@ -27,11 +41,13 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
 }) => {
   const [pos, setPos] = useState({ x: initialX, y: initialY });
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [liveText, setLiveText] = useState('');
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
   const recRef = useRef<ReturnType<typeof createSpeechRecognizer>>(null);
+  const mediaSessionRef = useRef<RecordedAudioSession | null>(null);
   const textRef = useRef('');
   const silenceRef = useRef<number | null>(null);
 
@@ -62,11 +78,51 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
     onMoveEnd(Math.round(pos.x), Math.round(pos.y));
   };
 
-  const stopAndSendMic = () => {
+  const showTempNote = (msg: string, ms = 3200) => {
+    setLiveText(msg);
+    window.setTimeout(() => {
+      setLiveText((prev) => (prev === msg ? '' : prev));
+    }, ms);
+  };
+
+  const stopAndSendMic = async () => {
     if (silenceRef.current !== null) {
       window.clearTimeout(silenceRef.current);
       silenceRef.current = null;
     }
+
+    if (isDesktopElectron() && mediaSessionRef.current) {
+      const session = mediaSessionRef.current;
+      mediaSessionRef.current = null;
+      setListening(false);
+      setTranscribing(true);
+      setLiveText('Transcrevendo...');
+      try {
+        const recorded = await session.stop();
+        if (!recorded || recorded.blob.size < 300) {
+          showTempNote('Áudio muito curto. Fale novamente.');
+          return;
+        }
+        const res = await transcribeAudioBlob({
+          blob: recorded.blob,
+          mimeType: recorded.mimeType,
+          groqApiKey,
+          geminiApiKey,
+          preferredProvider: preferredSttProvider,
+          language: 'pt-BR',
+        });
+        if (!res.ok || !res.text?.trim()) {
+          showTempNote(res.error || 'Falha ao transcrever.', 4200);
+          return;
+        }
+        setLiveText('');
+        onQuickVoiceSend(res.text.trim());
+      } finally {
+        setTranscribing(false);
+      }
+      return;
+    }
+
     recRef.current?.stop();
     setListening(false);
     const sent = textRef.current.trim();
@@ -76,8 +132,26 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
   };
 
   const toggleMic = () => {
+    if (transcribing) return;
     if (listening) {
-      stopAndSendMic();
+      void stopAndSendMic();
+      return;
+    }
+
+    if (isDesktopElectron()) {
+      if (!groqApiKey && !geminiApiKey && !hasGeminiKey) {
+        showTempNote('Adicione chave Groq ou AI Studio em Configurações.', 4500);
+        return;
+      }
+      void (async () => {
+        const session = await startAudioRecording({
+          onError: (msg) => showTempNote(msg, 4200),
+        });
+        if (!session) return;
+        mediaSessionRef.current = session;
+        setListening(true);
+        setLiveText('Gravando... clique para enviar');
+      })();
       return;
     }
 
@@ -89,7 +163,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         if (t.length > 0) {
           if (silenceRef.current !== null) window.clearTimeout(silenceRef.current);
           silenceRef.current = window.setTimeout(() => {
-            stopAndSendMic();
+            void stopAndSendMic();
           }, 1300);
         }
       },
@@ -129,14 +203,29 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         <button
           type="button"
           onClick={toggleMic}
-          title={listening ? 'Parar e enviar comando' : 'Falar comando rápido (envia automático ao pausar)'}
-          className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
+          disabled={transcribing}
+          title={
+            transcribing
+              ? 'Transcrevendo áudio...'
+              : listening
+                ? 'Parar e enviar comando'
+                : isDesktopElectron()
+                  ? 'Gravar comando em português (clique para parar e enviar)'
+                  : 'Falar comando rápido (envia automático ao pausar)'
+          }
+          className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors disabled:opacity-60 ${
             listening
               ? 'bg-[#E53935] text-white'
               : 'bg-[#22252C] text-[#E4E7EC] hover:bg-[#2C3039]'
           }`}
         >
-          {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          {transcribing ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : listening ? (
+            <MicOff className="h-4 w-4" />
+          ) : (
+            <Mic className="h-4 w-4" />
+          )}
         </button>
 
         <button
@@ -178,7 +267,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
       )}
 
       {liveText && (
-        <div className="max-w-[240px] truncate rounded-lg border border-[#2C3038] bg-[#16171A]/95 px-2.5 py-1 text-xs text-[#DCE0E8] shadow-lg">
+        <div className="max-w-[260px] truncate rounded-lg border border-[#2C3038] bg-[#16171A]/95 px-2.5 py-1 text-xs text-[#DCE0E8] shadow-lg">
           {liveText}
         </div>
       )}

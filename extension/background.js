@@ -311,6 +311,15 @@ async function handleCommand(cmd) {
   }
 }
 
+let reconnectTimer = null;
+function scheduleReconnect(delayMs = 2500) {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, delayMs);
+}
+
 function connect() {
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
     return;
@@ -318,6 +327,10 @@ function connect() {
   try {
     socket = new WebSocket(WS_URL);
     socket.onopen = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       lastPing = Date.now();
       setStatus(true);
       socket.send(JSON.stringify({ type: 'hello', client: 'vortex-extension-mv3', version: VERSION }));
@@ -331,11 +344,12 @@ function connect() {
     socket.onclose = () => {
       clearInterval(heartbeatTimer);
       setStatus(false);
-      setTimeout(connect, 2500);
+      scheduleReconnect(2500);
     };
     socket.onerror = () => {
       clearInterval(heartbeatTimer);
       setStatus(false);
+      scheduleReconnect(3000);
     };
     socket.onmessage = async (event) => {
       try {
@@ -352,12 +366,27 @@ function connect() {
     };
   } catch {
     setStatus(false);
-    setTimeout(connect, 3000);
+    scheduleReconnect(3500);
   }
 }
 
+try {
+  chrome.alarms.create('vortex-keepalive', { periodInMinutes: 0.5 });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === 'vortex-keepalive' && (!socket || socket.readyState !== WebSocket.OPEN)) {
+      connect();
+    }
+  });
+} catch {
+  // ignore
+}
+
+chrome.runtime.onStartup?.addListener(() => connect());
+chrome.runtime.onInstalled?.addListener(() => connect());
+
 chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
   if (req && req.type === 'status') {
+    if (!connected && (!socket || socket.readyState === WebSocket.CLOSED)) connect();
     sendResponse({ connected, version: VERSION, lastPing });
   } else if (req && req.type === 'reconnect') {
     if (socket) {

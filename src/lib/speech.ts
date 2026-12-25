@@ -87,6 +87,174 @@ export function createSpeechRecognizer(handlers: {
   return rec;
 }
 
+export interface RecordedAudioSession {
+  stop: () => Promise<{ blob: Blob; mimeType: string } | null>;
+  cancel: () => void;
+  stream: MediaStream;
+}
+
+export function isDesktopElectron(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.vortexDesktop?.isDesktop);
+}
+
+function pickSupportedAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  for (const t of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(t)) return t;
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+export async function startAudioRecording(options?: {
+  onError?: (msg: string) => void;
+}): Promise<RecordedAudioSession | null> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    options?.onError?.('Microfone indisponível neste dispositivo.');
+    return null;
+  }
+  if (typeof MediaRecorder === 'undefined') {
+    options?.onError?.('Gravação de áudio não suportada neste ambiente.');
+    return null;
+  }
+
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    options?.onError?.('Permissão de microfone negada no Windows ou no app.');
+    return null;
+  }
+
+  const mimeType = pickSupportedAudioMimeType();
+  const chunks: Blob[] = [];
+  let recorder: MediaRecorder;
+  try {
+    recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  } catch {
+    stream.getTracks().forEach((t) => t.stop());
+    options?.onError?.('Não foi possível iniciar a gravação do microfone.');
+    return null;
+  }
+
+  const effectiveMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0];
+
+  recorder.ondataavailable = (evt) => {
+    if (evt.data && evt.data.size > 0) chunks.push(evt.data);
+  };
+
+  let cancelled = false;
+  let stopped = false;
+
+  const stopTracks = () => {
+    stream.getTracks().forEach((t) => t.stop());
+  };
+
+  recorder.start(250);
+
+  return {
+    stream,
+    stop: () =>
+      new Promise((resolve) => {
+        if (stopped || cancelled) {
+          stopTracks();
+          resolve(null);
+          return;
+        }
+        stopped = true;
+        recorder.onstop = () => {
+          stopTracks();
+          if (cancelled || chunks.length === 0) {
+            resolve(null);
+            return;
+          }
+          resolve({ blob: new Blob(chunks, { type: effectiveMime }), mimeType: effectiveMime });
+        };
+        try {
+          recorder.stop();
+        } catch {
+          stopTracks();
+          resolve(null);
+        }
+      }),
+    cancel: () => {
+      cancelled = true;
+      stopped = true;
+      try {
+        if (recorder.state !== 'inactive') recorder.stop();
+      } catch {
+        // ignore
+      }
+      stopTracks();
+    },
+  };
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx !== -1 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Falha ao ler o áudio gravado.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function transcribeAudioBlob(options: {
+  blob: Blob;
+  mimeType: string;
+  groqApiKey?: string;
+  geminiApiKey?: string;
+  preferredProvider?: 'groq' | 'gemini';
+  language?: string;
+}): Promise<{ ok: boolean; text?: string; provider?: string; model?: string; error?: string }> {
+  try {
+    const audioBase64 = await blobToBase64(options.blob);
+    const res = await fetch('/api/stt/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audioBase64,
+        mimeType: options.mimeType,
+        groqApiKey: options.groqApiKey || '',
+        geminiApiKey: options.geminiApiKey || '',
+        preferredProvider: options.preferredProvider || '',
+        language: options.language || 'pt-BR',
+      }),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      text?: string;
+      provider?: string;
+      model?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || `Falha na transcrição (HTTP ${res.status}).` };
+    }
+    return {
+      ok: true,
+      text: data.text || '',
+      provider: data.provider,
+      model: data.model,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Erro ao enviar áudio para transcrição.' };
+  }
+}
+
 /**
  * Strips markdown, code blocks, URLs, emojis, and spoken punctuation/symbols
  * so TTS engines read ONLY natural spoken Portuguese words.

@@ -4,6 +4,9 @@ export interface ActionExecutionResult {
   ok: boolean;
   summary: string;
   dataUrl?: string;
+  source?: 'spotify' | 'youtube' | 'none';
+  fallbackFrom?: 'spotify';
+  spotifyReason?: string;
 }
 
 // Persistent Live Screen Sharing session (when floating camera is green!)
@@ -239,11 +242,13 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
         const label = res.title || action.payload;
         return {
           ok: true,
+          source: 'youtube',
           summary: `CONFIRMADO: tocando **${label}** no YouTube agora, senhor.`,
         };
       }
       return {
         ok: false,
+        source: 'none',
         summary:
           res.error ||
           `Não consegui confirmar que "${action.payload}" começou a tocar no YouTube. Verifique se a extensão Vortex Code Bridge v1.2.0 está instalada e conectada.`,
@@ -253,10 +258,15 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     if (desktop?.isDesktop) {
       const ext = await desktop.sendBrowserCommand({ type: 'youtube_play', query: action.payload });
       if (ext.ok && ext.confirmed) {
-        return { ok: true, summary: `CONFIRMADO: tocando **${ext.title || action.payload}** no YouTube, senhor.` };
+        return {
+          ok: true,
+          source: 'youtube',
+          summary: `CONFIRMADO: tocando **${ext.title || action.payload}** no YouTube, senhor.`,
+        };
       }
       return {
         ok: false,
+        source: 'none',
         summary: ext.error || ext.message || 'Extensão não confirmou a reprodução no YouTube.',
       };
     }
@@ -264,6 +274,7 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     await openUrl(url);
     return {
       ok: false,
+      source: 'none',
       summary: `Abri a busca por "${action.payload}" no YouTube (no navegador não consigo confirmar o play automático — instale o app desktop + extensão v1.2.0).`,
     };
   }
@@ -281,16 +292,21 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
         if (res.source === 'youtube' && res.fallbackFrom === 'spotify') {
           return {
             ok: true,
+            source: 'youtube',
+            fallbackFrom: 'spotify',
+            spotifyReason: res.spotifyReason,
             summary: `CONFIRMADO: não consegui iniciar a faixa no Spotify (${res.spotifyReason || 'falha ao dar play'}), então abri e dei play no YouTube pela extensão. Tocando **${label}**, senhor.`,
           };
         }
         return {
           ok: true,
+          source: 'spotify',
           summary: `CONFIRMADO: tocando **${label}** no Spotify agora, senhor.`,
         };
       }
       return {
         ok: false,
+        source: 'none',
         summary:
           res.error ||
           `Não foi possível confirmar que "${action.payload}" começou a tocar no Spotify nem no YouTube.`,
@@ -300,6 +316,7 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     await openUrl(webUrl);
     return {
       ok: false,
+      source: 'none',
       summary: `Abri "${action.payload}" no Spotify Web (na versão web não consigo confirmar o início da faixa; use o app desktop Windows).`,
     };
   }

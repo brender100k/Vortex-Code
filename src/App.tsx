@@ -58,6 +58,7 @@ import {
 import { applyAppCursor, buildWindowsCurBase64 } from './lib/cursors';
 import {
   createSpeechRecognizer,
+  isDesktopElectron,
   speakText,
   stopSpeaking,
   unlockAudioOutput,
@@ -81,6 +82,7 @@ import {
   type VortexAction,
 } from './types/vortex';
 import { ActionHistoryModal } from './components/ActionHistoryModal';
+import { AudioRecorderBar } from './components/AudioRecorderBar';
 import { AuthScreen, VortexLogoMark } from './components/AuthScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FloatingPanel } from './components/FloatingPanel';
@@ -144,6 +146,7 @@ function VortexWorkspace() {
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const [dictating, setDictating] = useState(false);
+  const [recorderOpen, setRecorderOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('free');
@@ -156,6 +159,12 @@ function VortexWorkspace() {
   const [lastSpokenReply, setLastSpokenReply] = useState('');
   const [expandedThoughtIds, setExpandedThoughtIds] = useState<Record<string, boolean>>({});
   const [extensionConnected, setExtensionConnected] = useState(false);
+  const [desktopAiStudioStatus, setDesktopAiStudioStatus] = useState<{
+    hasKey: boolean;
+    verified: boolean;
+    maskedKey: string;
+    encryptionAvailable: boolean;
+  }>({ hasKey: false, verified: false, maskedKey: '', encryptionAvailable: true });
   const [toast, setToast] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
   const [pendingPermission, setPendingPermission] = useState<{
@@ -282,14 +291,28 @@ function VortexWorkspace() {
     return () => window.removeEventListener('vortex-ai-mute', handler);
   }, []);
 
-  useEffect(() => {
+  const checkExtensionStatus = useCallback(() => {
     const desktop = window.vortexDesktop;
     if (!desktop?.isDesktop) return;
     desktop
       .getExtensionStatus()
       .then((s) => setExtensionConnected(Boolean(s.connected)))
       .catch(() => {});
-  }, [settingsOpen]);
+  }, []);
+
+  useEffect(() => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop) return;
+    checkExtensionStatus();
+    const timer = window.setInterval(checkExtensionStatus, 3000);
+    const unsub = desktop.onExtensionStatusChange?.((status) => {
+      setExtensionConnected(Boolean(status.connected));
+    });
+    return () => {
+      window.clearInterval(timer);
+      unsub?.();
+    };
+  }, [checkExtensionStatus]);
 
   useEffect(() => {
     const desktop = window.vortexDesktop;
@@ -312,6 +335,58 @@ function VortexWorkspace() {
     }
     return undefined;
   }, [user]);
+
+  const refreshDesktopAiStudioStatus = useCallback(async () => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.getAiStudioKeyStatus) return;
+    try {
+      const status = await desktop.getAiStudioKeyStatus();
+      setDesktopAiStudioStatus(status);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setDesktopAiStudioStatus({ hasKey: false, verified: false, maskedKey: '', encryptionAvailable: true });
+      setRecorderOpen(false);
+      return;
+    }
+    void refreshDesktopAiStudioStatus();
+  }, [refreshDesktopAiStudioStatus, user]);
+
+  const handleVerifyDesktopAiStudioKey = useCallback(async (rawKey: string) => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.verifyAndSaveAiStudioKey) {
+      return { ok: false, error: 'Armazenamento seguro (safeStorage) disponível apenas no app desktop.' };
+    }
+    const res = await desktop.verifyAndSaveAiStudioKey(rawKey);
+    if (res.ok) {
+      setDesktopAiStudioStatus({
+        hasKey: true,
+        verified: true,
+        maskedKey: res.maskedKey || '',
+        encryptionAvailable: res.encryptionAvailable !== false,
+      });
+      showToast('Chave válida salva criptografada com safeStorage.');
+    }
+    return res;
+  }, [showToast]);
+
+  const handleRemoveDesktopAiStudioKey = useCallback(async () => {
+    const desktop = window.vortexDesktop;
+    if (desktop?.isDesktop && desktop.removeAiStudioKey) {
+      await desktop.removeAiStudioKey();
+    }
+    setDesktopAiStudioStatus({
+      hasKey: false,
+      verified: false,
+      maskedKey: '',
+      encryptionAvailable: true,
+    });
+    showToast('Chave do Google AI Studio removida do safeStorage.');
+  }, [showToast]);
 
   useEffect(() => {
     if (!authReady || !user) {
@@ -942,6 +1017,15 @@ function VortexWorkspace() {
         );
       }
       const result = await executeVortexAction(action);
+      if (result.ok && result.fallbackFrom === 'spotify' && result.source === 'youtube') {
+        showToast('Spotify não conseguiu dar play — tocando no YouTube pela extensão.');
+      } else if (
+        !result.ok &&
+        (action.type === 'spotify_play' || action.type === 'youtube_play') &&
+        /extens[aã]o|conectad/i.test(result.summary)
+      ) {
+        showToast('Extensão desconectada. Abra Configurações → Extensão para instalar.', 'error');
+      }
       const finalStatus = result.ok ? 'executed' : 'failed';
       await updateMessageActionStatus(user.uid, convId, messageId, finalStatus);
       setMessages((prev) =>
@@ -1668,6 +1752,25 @@ function VortexWorkspace() {
   );
 
   const toggleDictation = () => {
+    if (isDesktopElectron()) {
+      if (recorderOpen) {
+        setRecorderOpen(false);
+        return;
+      }
+      if (!apiKeys.groq?.apiKey && !apiKeys.gemini_voice?.apiKey && !desktopAiStudioStatus.hasKey) {
+        showToast(
+          'Valide sua chave do Google AI Studio (ou Groq) em Configurações → Modelos gratuitos para transcrever áudio.',
+          'error'
+        );
+        setSettingsTab('free');
+        setSettingsOpen(true);
+        return;
+      }
+      dictBaseInputRef.current = input;
+      setRecorderOpen(true);
+      return;
+    }
+
     if (dictating) {
       dictRecRef.current?.stop();
       setDictating(false);
@@ -1954,6 +2057,32 @@ function VortexWorkspace() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isDesktopElectron() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsTab('extension');
+                  setSettingsOpen(true);
+                }}
+                title={
+                  extensionConnected
+                    ? 'Extensão Vortex Code Bridge conectada'
+                    : 'Extensão desconectada — clique para ver como instalar'
+                }
+                className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:inline-flex ${
+                  extensionConnected
+                    ? 'border-[#16A34A]/40 bg-[#052E16]/50 text-[#86EFAC] hover:bg-[#052E16]/80'
+                    : 'border-[#E53935]/40 bg-[#2A1214]/50 text-[#FCA5A5] hover:bg-[#2A1214]/80'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    extensionConnected ? 'bg-[#4ADE80]' : 'bg-[#F87171]'
+                  }`}
+                />
+                <span>{extensionConnected ? 'Extensão' : 'Extensão off'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActionHistoryOpen(true)}
@@ -2287,6 +2416,24 @@ function VortexWorkspace() {
               </div>
             )}
 
+            {recorderOpen ? (
+              <AudioRecorderBar
+                groqApiKey={apiKeys.groq?.apiKey || ''}
+                geminiApiKey={apiKeys.gemini_voice?.apiKey || ''}
+                preferredProvider={profile.activeProvider === 'groq' ? 'groq' : 'gemini'}
+                onCancel={() => setRecorderOpen(false)}
+                onError={(msg) => showToast(msg, 'error')}
+                onTranscribed={(transcript, provider) => {
+                  setRecorderOpen(false);
+                  const prefix = dictBaseInputRef.current.trim();
+                  setInput(prefix ? `${prefix} ${transcript}` : transcript);
+                  window.setTimeout(() => textareaRef.current?.focus(), 40);
+                  showToast(
+                    `Áudio transcrito (${provider === 'groq' ? 'Groq Whisper' : 'Gemini'}).`
+                  );
+                }}
+              />
+            ) : (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2370,7 +2517,7 @@ function VortexWorkspace() {
                   <button
                     type="button"
                     onClick={toggleDictation}
-                    title={dictating ? 'Parar ditado' : 'Falar para transformar em texto'}
+                    title={dictating ? 'Parar ditado' : 'Gravar áudio para transcrever em português'}
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
                       dictating
                         ? 'bg-[#E53935] text-white'
@@ -2404,6 +2551,7 @@ function VortexWorkspace() {
                 </div>
               </div>
             </form>
+            )}
           </div>
         </div>
       </main>
@@ -2414,6 +2562,10 @@ function VortexWorkspace() {
         initialY={profile.floatingPanelY}
         hasVision={profile.activeModelHasVision}
         liveScreenActive={liveScreenActive}
+        groqApiKey={apiKeys.groq?.apiKey || ''}
+        geminiApiKey={apiKeys.gemini_voice?.apiKey || ''}
+        hasGeminiKey={Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey)}
+        preferredSttProvider={profile.activeProvider === 'groq' ? 'groq' : 'gemini'}
         onMoveEnd={(x, y) => void handleUpdateProfile({ floatingPanelX: x, floatingPanelY: y })}
         onClose={() => void handleUpdateProfile({ floatingPanelEnabled: false })}
         onQuickVoiceSend={(text) => void sendMessageCore(text)}
@@ -2432,6 +2584,10 @@ function VortexWorkspace() {
         liveStatus={callLiveStatus}
         lastAiReply={lastSpokenReply}
         liveScreenActive={liveScreenActive}
+        groqApiKey={apiKeys.groq?.apiKey || ''}
+        geminiApiKey={apiKeys.gemini_voice?.apiKey || ''}
+        hasGeminiKey={Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey)}
+        preferredSttProvider={profile.activeProvider === 'groq' ? 'groq' : 'gemini'}
         onSendVoiceMessage={handleVoiceCallSend}
         onStopAiAudio={handleStopAiAudio}
       />
@@ -2466,6 +2622,10 @@ function VortexWorkspace() {
         onApplyCursor={handleApplyCursor}
         onRestoreWindowsCursor={handleRestoreWindowsCursor}
         extensionConnected={extensionConnected}
+        onCheckExtensionStatus={checkExtensionStatus}
+        desktopAiStudioStatus={desktopAiStudioStatus}
+        onVerifyDesktopAiStudioKey={handleVerifyDesktopAiStudioKey}
+        onRemoveDesktopAiStudioKey={handleRemoveDesktopAiStudioKey}
       />
 
       {toast && (

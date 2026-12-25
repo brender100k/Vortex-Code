@@ -3,7 +3,7 @@
   "name": "Vortex Code Bridge",
   "version": "1.2.0",
   "description": "Conecta Opera GX, Google Chrome, Microsoft Edge e Brave ao aplicativo desktop Vortex Code, com reprodução confirmada no YouTube.",
-  "permissions": ["tabs", "activeTab", "scripting", "storage"],
+  "permissions": ["tabs", "activeTab", "scripting", "storage", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"

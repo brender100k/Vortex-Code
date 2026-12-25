@@ -21,6 +21,15 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
     return () => ipcRenderer.removeListener('vortex:floating-state', handler);
   },
   getExtensionStatus: () => ipcRenderer.invoke('vortex:extension-status'),
+  onExtensionStatusChange: (callback) => {
+    const handler = (_evt, status) => callback(status);
+    ipcRenderer.on('vortex:extension-status-changed', handler);
+    return () => ipcRenderer.removeListener('vortex:extension-status-changed', handler);
+  },
+  getAiStudioKeyStatus: () => ipcRenderer.invoke('vortex:ai-studio-key-status'),
+  verifyAndSaveAiStudioKey: (apiKey) =>
+    ipcRenderer.invoke('vortex:ai-studio-key-verify-and-save', apiKey),
+  removeAiStudioKey: () => ipcRenderer.invoke('vortex:ai-studio-key-remove'),
   applyWindowsCursor: (curBase64, cursorId) =>
     ipcRenderer.invoke('vortex:apply-windows-cursor', curBase64, cursorId),
   restoreWindowsCursor: () => ipcRenderer.invoke('vortex:restore-windows-cursor'),

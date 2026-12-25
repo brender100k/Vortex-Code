@@ -14,11 +14,13 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   Mic,
   Monitor,
   MousePointer2,
   Package,
   Puzzle,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Trash2,
@@ -80,6 +82,22 @@ interface SettingsModalProps {
   onApplyCursor: (cursorId: string, alsoWindows: boolean) => Promise<void>;
   onRestoreWindowsCursor: () => Promise<void>;
   extensionConnected: boolean;
+  onCheckExtensionStatus?: () => void;
+  desktopAiStudioStatus?: {
+    hasKey: boolean;
+    verified: boolean;
+    maskedKey: string;
+    encryptionAvailable: boolean;
+  };
+  onVerifyDesktopAiStudioKey?: (apiKey: string) => Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+    maskedKey?: string;
+    hasKey?: boolean;
+    verified?: boolean;
+  }>;
+  onRemoveDesktopAiStudioKey?: () => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -98,6 +116,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onApplyCursor,
   onRestoreWindowsCursor,
   extensionConnected,
+  onCheckExtensionStatus,
+  desktopAiStudioStatus,
+  onVerifyDesktopAiStudioKey,
+  onRemoveDesktopAiStudioKey,
 }) => {
   const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [voiceSubTab, setVoiceSubTab] = useState<ApiKeyProviderId>('elevenlabs');
@@ -203,6 +225,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!open) return null;
 
+  const isDesktopEnv = typeof window !== 'undefined' && Boolean(window.vortexDesktop?.isDesktop);
+  const hasDesktopGeminiKey = Boolean(isDesktopEnv && desktopAiStudioStatus?.verified);
+
   const verifyAndSave = async (providerId: ApiKeyProviderId, forChatModels = false) => {
     const rawKey = (draftKeys[providerId] || '').trim();
     if (!rawKey) {
@@ -215,6 +240,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setBusyProvider(providerId);
     setFeedback((prev) => ({ ...prev, [providerId]: undefined }));
+
+    // On Electron desktop, store Google AI Studio key encrypted via safeStorage (never plaintext!)
+    if (isDesktopEnv && providerId === 'gemini_voice' && onVerifyDesktopAiStudioKey) {
+      try {
+        const res = await onVerifyDesktopAiStudioKey(rawKey);
+        if (!res.ok) {
+          setFeedback((prev) => ({
+            ...prev,
+            [providerId]: {
+              kind: 'error',
+              text: res.error || 'Chave inválida.',
+            },
+          }));
+          return;
+        }
+        setDraftKeys((prev) => ({ ...prev, [providerId]: '' }));
+        setFeedback((prev) => ({
+          ...prev,
+          [providerId]: {
+            kind: 'ok',
+            text: res.message || 'Chave válida',
+          },
+        }));
+      } catch (err) {
+        setFeedback((prev) => ({
+          ...prev,
+          [providerId]: {
+            kind: 'error',
+            text: err instanceof Error ? err.message : 'Falha na verificação.',
+          },
+        }));
+      } finally {
+        setBusyProvider(null);
+      }
+      return;
+    }
 
     try {
       const res = await fetch('/api/providers/verify', {
@@ -248,7 +309,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         [providerId]: {
           kind: 'ok',
           text: forChatModels
-            ? 'Chave real verificada e salva na conta! Os 2 modelos Gemini acima (Gemini Flash e Gemini Flash Lite) estão liberados.'
+            ? 'Chave válida'
             : `Chave real verificada e salva na conta! (${items.length} ${
                 providerId === 'cartesia' || providerId === 'elevenlabs' || providerId === 'gemini_voice'
                   ? 'vozes liberadas'
@@ -285,10 +346,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const removeKey = async (providerId: ApiKeyProviderId) => {
     setBusyProvider(providerId);
     try {
-      await onRemoveApiKey(providerId);
+      if (isDesktopEnv && providerId === 'gemini_voice' && onRemoveDesktopAiStudioKey) {
+        await onRemoveDesktopAiStudioKey();
+      } else {
+        await onRemoveApiKey(providerId);
+      }
       setFeedback((prev) => ({
         ...prev,
-        [providerId]: { kind: 'ok', text: 'Chave removida da conta.' },
+        [providerId]: { kind: 'ok', text: isDesktopEnv && providerId === 'gemini_voice' ? 'Chave removida do armazenamento seguro.' : 'Chave removida da conta.' },
       }));
       if (profile.activeProvider === providerId) {
         await onUpdateProfile({
@@ -315,7 +380,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     options?: { forChatModelsOnly?: boolean }
   ) => {
     const forChatModelsOnly = Boolean(options?.forChatModelsOnly);
+    const useSafeStorageCard = isDesktopEnv && meta.id === 'gemini_voice';
     const saved = apiKeys[meta.id];
+    const hasSaved = useSafeStorageCard ? hasDesktopGeminiKey : Boolean(saved);
+    const maskedDisplay = useSafeStorageCard
+      ? desktopAiStudioStatus?.maskedKey || ''
+      : saved?.maskedKey || '';
     const draft = draftKeys[meta.id] || '';
     const isBusy = busyProvider === meta.id;
     const msg = feedback[meta.id];
@@ -351,12 +421,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </a>
         </div>
 
-        {saved ? (
+        {hasSaved ? (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#262932] bg-[#0F1012] px-3 py-2">
             <div className="flex items-center gap-2">
               <Check className="h-4 w-4 text-[#4ADE80]" />
-              <span className="font-mono text-xs text-[#D0D5DD]">{saved.maskedKey}</span>
-              <span className="text-xs text-[#4ADE80]">· salva na sua conta Firebase</span>
+              <span className="font-mono text-xs text-[#D0D5DD]">{maskedDisplay}</span>
+              <span className="text-xs text-[#4ADE80]">
+                {useSafeStorageCard
+                  ? '· Chave válida (safeStorage)'
+                  : '· salva na sua conta Firebase'}
+              </span>
             </div>
             <button
               type="button"
@@ -394,18 +468,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E53935] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] disabled:opacity-60 whitespace-nowrap shrink-0"
             >
               {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-              <span>Verificar e salvar</span>
+              <span>{forChatModelsOnly ? 'Verificar' : 'Verificar e salvar'}</span>
             </button>
           </div>
         )}
 
         {msg && (
-          <p className={`mt-2 text-xs ${msg.kind === 'ok' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}`}>
+          <p className={`mt-2 text-xs font-medium ${msg.kind === 'ok' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}`}>
             {msg.text}
           </p>
         )}
 
-        {saved && isChat && models.length > 0 && (
+        {hasSaved && isChat && models.length > 0 && (
           <div className="mt-3 border-t border-[#22252C] pt-3">
             <label className="mb-1.5 block text-xs font-medium text-[#A4ACB8]">
               Escolha o modelo ({models.length} disponíveis nessa chave)
@@ -443,16 +517,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         )}
 
-        {saved && forChatModelsOnly && (
+        {hasSaved && forChatModelsOnly && (
           <div className="mt-3 border-t border-[#22252C] pt-3">
             <p className="text-xs text-[#86EFAC]">
-              Chave ativa para os 2 modelos Gemini acima (Gemini Flash e Gemini Flash Lite). Basta
-              clicar no modelo que quiser usar.
+              {useSafeStorageCard
+                ? 'Chave válida e protegida com safeStorage. Gemini Flash e Gemini Flash Lite estão liberados acima.'
+                : 'Chave válida. Gemini Flash e Gemini Flash Lite estão liberados acima.'}
             </p>
           </div>
         )}
 
-        {saved && !isChat && !forChatModelsOnly && (
+        {hasSaved && !isChat && !forChatModelsOnly && (
           <div className="mt-3 border-t border-[#22252C] pt-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-medium text-[#A4ACB8]">
@@ -472,7 +547,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   await speakText({
                     text: 'Estou pronto para ajudar o senhor no Vortex Code.',
                     provider: meta.id as VoiceProviderId,
-                    apiKey: saved.apiKey,
+                    apiKey: useSafeStorageCard ? '' : saved?.apiKey || '',
                     voiceId: selectedVoiceId,
                     onEnd: () => setTestingVoice(false),
                   });
@@ -586,32 +661,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <>
                 <div className="space-y-2">
                   <p className="text-xs font-medium text-[#A4ACB8]">
-                    Modelos gratuitos prontos para usar agora (otimizados para resposta rápida)
+                    {isDesktopEnv
+                      ? hasDesktopGeminiKey
+                        ? 'Chave válida — escolha entre Gemini Flash e Gemini Flash Lite'
+                        : 'Valide sua chave do Google AI Studio abaixo para liberar Gemini Flash e Gemini Flash Lite'
+                      : 'Modelos gratuitos prontos para usar agora (otimizados para resposta rápida)'}
                   </p>
                   {BUILTIN_FREE_MODELS.map((m) => {
+                    const locked = isDesktopEnv && !hasDesktopGeminiKey;
                     const isSelected =
-                      profile.activeProvider === m.provider && profile.activeModel === m.id;
+                      !locked &&
+                      profile.activeProvider === m.provider &&
+                      profile.activeModel === m.id;
                     return (
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() =>
+                        disabled={locked}
+                        onClick={() => {
+                          if (locked) return;
                           void onUpdateProfile({
                             activeProvider: m.provider,
                             activeModel: m.id,
                             activeModelHasVision: m.hasVision,
-                          })
-                        }
+                          });
+                        }}
                         className={`flex w-full items-center justify-between rounded-xl border p-4 text-left transition-colors ${
-                          isSelected
-                            ? 'border-[#E53935]/70 bg-[#E53935]/10'
-                            : 'border-[#272A32] bg-[#131417] hover:border-[#373B46]'
+                          locked
+                            ? 'cursor-not-allowed border-[#22252C] bg-[#101114] opacity-60'
+                            : isSelected
+                              ? 'border-[#E53935]/70 bg-[#E53935]/10'
+                              : 'border-[#272A32] bg-[#131417] hover:border-[#373B46]'
                         }`}
                       >
                         <div>
                           <div className="flex items-center gap-2">
+                            {locked && <Lock className="h-3.5 w-3.5 text-[#7E8794]" />}
                             <span className="font-display text-sm font-semibold text-white">
-                              {m.name}
+                              {isDesktopEnv
+                                ? m.id === 'gemini-helium'
+                                  ? 'Gemini Flash'
+                                  : 'Gemini Flash Lite'
+                                : m.name}
                             </span>
                             <span className="text-xs text-[#8E96A4]">
                               · {m.hasVision ? 'Com visão' : 'Sem visão'}
@@ -620,7 +711,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <p className="mt-1 text-xs text-[#8C94A0]">{m.note}</p>
                         </div>
                         <span className="text-xs font-medium text-[#E4E7EC]">
-                          {isSelected ? 'Selecionado' : 'Usar'}
+                          {locked ? 'Bloqueado' : isSelected ? 'Selecionado' : 'Usar'}
                         </span>
                       </button>
                     );
@@ -635,8 +726,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {
                         ...meta,
                         name: 'Google AI Studio (Modelos Gemini)',
-                        description:
-                          'Pegue sua chave gratuita no AI Studio e cole aqui para ativar os modelos Gemini Flash e Gemini Flash Lite no chat e no app Windows (.exe).',
+                        description: isDesktopEnv
+                          ? 'Cole sua chave do Google AI Studio e clique em Verificar. Ela é salva criptografada no seu PC com safeStorage e usada no Gemini Flash e no Gemini Flash Lite.'
+                          : 'Pegue sua chave gratuita no AI Studio e cole aqui para ativar os modelos Gemini Flash e Gemini Flash Lite.',
                         keyPlaceholder: 'AIza... ou AQ...',
                       },
                       false,
@@ -991,50 +1083,91 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {tab === 'extension' && (
               <div className="space-y-4">
                 <div className="rounded-xl border border-[#272A32] bg-[#131417] p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                      <h4 className="font-display text-base font-semibold text-white">
-                        Vortex Code Bridge v{EXTENSION_VERSION}
-                      </h4>
-                      <p className="mt-1 text-xs text-[#8E96A4]">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h4 className="font-display text-base font-semibold text-white">
+                          Vortex Code Bridge v{EXTENSION_VERSION}
+                        </h4>
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                            extensionConnected
+                              ? 'border-[#16A34A]/50 bg-[#052E16]/80 text-[#86EFAC]'
+                              : 'border-[#E53935]/50 bg-[#2A1214]/80 text-[#FCA5A5]'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              extensionConnected ? 'bg-[#4ADE80]' : 'bg-[#F87171]'
+                            }`}
+                          />
+                          {extensionConnected
+                            ? `Conectada · v${EXTENSION_VERSION}`
+                            : 'Desconectada'}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs text-[#8E96A4]">
                         Compatível com <strong className="text-white">Opera GX</strong>, Google
-                        Chrome, Microsoft Edge e Brave. Mostra “Conectado com o Vortex Code!” ao
-                        abrir o popup.
+                        Chrome, Microsoft Edge e Brave. Necessária para tocar músicas no YouTube
+                        quando o Spotify não conseguir dar play.
                       </p>
                       <p className="mt-2 text-xs text-[#B0B7C3]">
-                        Status:{' '}
-                        <span className={extensionConnected ? 'text-[#4ADE80]' : 'text-[#FCA5A5]'}>
-                          {extensionConnected
-                            ? 'Conectado com o aplicativo desktop'
-                            : 'Aguardando aplicativo desktop (.exe) e extensão instalada'}
-                        </span>
+                        {extensionConnected
+                          ? 'A extensão está conectada e pronta para receber comandos do Vortex Code desktop.'
+                          : typeof window !== 'undefined' && window.vortexDesktop?.isDesktop
+                            ? 'Reconectando automaticamente... Se ainda não instalou, siga o passo a passo abaixo.'
+                            : 'No navegador web não há ponte local; instale o app Windows (.exe) e carregue a extensão abaixo.'}
                       </p>
                     </div>
-                    <a
-                      href="/api/extension/download"
-                      download={`vortex-code-extension-v${EXTENSION_VERSION}.zip`}
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] whitespace-nowrap shrink-0"
-                    >
-                      <Download className="h-4 w-4" />
-                      <span>Baixar v{EXTENSION_VERSION} (.zip)</span>
-                    </a>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onCheckExtensionStatus && (
+                        <button
+                          type="button"
+                          onClick={onCheckExtensionStatus}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#30343E] bg-[#1C1E24] px-3 py-2.5 text-xs font-medium text-[#E4E7EC] transition-colors hover:bg-[#262932] whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Verificar agora</span>
+                        </button>
+                      )}
+                      <a
+                        href="/api/extension/download"
+                        download={`vortex-code-extension-v${EXTENSION_VERSION}.zip`}
+                        className="inline-flex items-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] whitespace-nowrap shrink-0"
+                      >
+                        <Download className="h-4 w-4" />
+                        <span>Baixar v{EXTENSION_VERSION} (.zip)</span>
+                      </a>
+                    </div>
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-[#272A32] bg-[#131417] p-5 text-xs leading-relaxed text-[#A4ACB8]">
                   <h5 className="mb-2 font-display text-sm font-semibold text-white">
-                    Como instalar no Opera GX, Chrome ou Edge
+                    Como instalar no Opera GX, Chrome, Edge ou Brave
                   </h5>
                   <ol className="list-decimal space-y-1.5 pl-4">
-                    <li>Baixe e extraia o ZIP em uma pasta fixa no seu computador.</li>
+                    <li>
+                      Baixe e extraia o ZIP acima em uma pasta fixa no PC (ou use a pasta{' '}
+                      <code className="font-mono text-[#E4E7EC]">extension/</code> do repositório no
+                      GitHub).
+                    </li>
                     <li>
                       Abra <code className="font-mono text-[#E4E7EC]">opera://extensions</code>{' '}
                       (Opera GX),{' '}
-                      <code className="font-mono text-[#E4E7EC]">chrome://extensions</code> (Chrome)
-                      ou <code className="font-mono text-[#E4E7EC]">edge://extensions</code> (Edge).
+                      <code className="font-mono text-[#E4E7EC]">chrome://extensions</code> (Chrome),{' '}
+                      <code className="font-mono text-[#E4E7EC]">edge://extensions</code> (Edge) ou{' '}
+                      <code className="font-mono text-[#E4E7EC]">brave://extensions</code> (Brave).
                     </li>
                     <li>Ative o “Modo do desenvolvedor”.</li>
-                    <li>Clique em “Carregar sem compactação” e escolha a pasta extraída.</li>
+                    <li>
+                      Clique em “Carregar sem compactação” e escolha a pasta extraída que contém{' '}
+                      <code className="font-mono text-[#E4E7EC]">manifest.json</code>.
+                    </li>
+                    <li>
+                      Com o Vortex Code desktop aberto, a extensão reconecta sozinha em poucos
+                      segundos (clique no ícone dela para ver “Conectado com o Vortex Code!”).
+                    </li>
                   </ol>
                 </div>
               </div>

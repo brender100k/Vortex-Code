@@ -9,6 +9,7 @@ const {
   globalShortcut,
   nativeImage,
   session,
+  safeStorage,
 } = require('electron');
 const http = require('http');
 const path = require('path');
@@ -395,17 +396,108 @@ function pickBestGeminiModel(modelNames, preferLite) {
   return nonDeprecated || clean[0] || (preferLite ? 'gemini-2.5-flash-lite' : 'gemini-2.5-flash');
 }
 
+function getSecureAiStudioKeyPath() {
+  return path.join(app.getPath('userData'), 'vortex-ai-studio-key.bin');
+}
+
+function maskKeySafe(key) {
+  const trimmed = String(key || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) return '••••••••';
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+function isSafeStorageReady() {
+  try {
+    return Boolean(safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable());
+  } catch {
+    return false;
+  }
+}
+
+function readStoredGeminiKey() {
+  try {
+    if (!isSafeStorageReady()) return '';
+    const file = getSecureAiStudioKeyPath();
+    if (!fs.existsSync(file)) return '';
+    const encrypted = fs.readFileSync(file);
+    if (!encrypted || encrypted.length === 0) return '';
+    const decrypted = safeStorage.decryptString(encrypted);
+    return String(decrypted || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function saveEncryptedGeminiKey(apiKey) {
+  if (!isSafeStorageReady()) {
+    throw new Error('Criptografia segura do sistema (safeStorage) indisponível neste dispositivo.');
+  }
+  const clean = String(apiKey || '').trim();
+  if (!clean) {
+    throw new Error('Chave vazia.');
+  }
+  const encrypted = safeStorage.encryptString(clean);
+  const file = getSecureAiStudioKeyPath();
+  fs.writeFileSync(file, encrypted, { mode: 0o600 });
+}
+
+function removeEncryptedGeminiKey() {
+  try {
+    const file = getSecureAiStudioKeyPath();
+    if (fs.existsSync(file)) {
+      fs.unlinkSync(file);
+    }
+  } catch {
+    // ignore
+  }
+  geminiModelCache.clear();
+}
+
+function getAiStudioKeyStatus() {
+  const encryptionAvailable = isSafeStorageReady();
+  const key = readStoredGeminiKey();
+  return {
+    hasKey: Boolean(key),
+    verified: Boolean(key),
+    maskedKey: key ? maskKeySafe(key) : '',
+    encryptionAvailable,
+  };
+}
+
+function formatGoogleKeyError(status, rawText) {
+  const detail = parseGoogleErrorMessage(rawText);
+  if (status === 400 || /api key not valid|invalid api key/i.test(detail)) {
+    return 'Chave inválida: o Google AI Studio recusou esta API key. Confira se copiou corretamente.';
+  }
+  if (status === 401) {
+    return 'Chave não autorizada (HTTP 401). Gere uma nova chave no Google AI Studio.';
+  }
+  if (status === 403) {
+    return `Chave sem permissão (HTTP 403): ${detail || 'verifique as restrições da chave no Google AI Studio.'}`;
+  }
+  if (status === 429) {
+    return 'Limite de requisições atingido (HTTP 429). Aguarde alguns instantes e tente novamente.';
+  }
+  return `Erro ao validar chave (HTTP ${status}): ${detail || 'resposta inesperada do Google AI Studio.'}`;
+}
+
 async function discoverGeminiModelsForKey(apiKey) {
   const cached = geminiModelCache.get(apiKey);
   if (cached && Date.now() - cached.ts < 10 * 60 * 1000 && cached.models.length > 0) {
     return cached.models;
   }
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
-    headers: { 'x-goog-api-key': apiKey },
-  });
+  let r;
+  try {
+    r = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': apiKey },
+    });
+  } catch (err) {
+    throw new Error(`Sem conexão com o Google AI Studio: ${err instanceof Error ? err.message : 'erro de rede.'}`);
+  }
   if (!r.ok) {
     const errText = await r.text();
-    throw new Error(`Chave Google AI Studio inválida (HTTP ${r.status}): ${parseGoogleErrorMessage(errText)}`);
+    throw new Error(formatGoogleKeyError(r.status, errText));
   }
   const data = await r.json();
   const models = Array.isArray(data?.models)
@@ -623,11 +715,11 @@ async function handleChatStream(body, res) {
     let rawOutput = '';
 
     if (provider === 'free_gemini') {
-      const geminiKey = apiKey || process.env.GEMINI_API_KEY || '';
+      const geminiKey = apiKey || readStoredGeminiKey() || process.env.GEMINI_API_KEY || '';
       if (!geminiKey) {
         sendEvent('error', {
           error:
-            'No aplicativo Windows (.exe), adicione sua chave gratuita do Google AI Studio, Groq ou OpenRouter nas Configurações (ou defina GEMINI_API_KEY no Windows), senhor.',
+            'Cole e valide sua chave do Google AI Studio em Configurações → Modelos gratuitos para liberar o Gemini Flash e o Gemini Flash Lite, senhor.',
         });
         res.end();
         return;
@@ -866,8 +958,8 @@ async function handleTtsSpeak(body, res) {
     }
 
     if (provider === 'gemini_voice') {
-      const effectiveKey = apiKey || process.env.GEMINI_API_KEY || '';
-      if (!effectiveKey) return sendJson(res, 400, { ok: false, error: 'Configure sua chave do Google AI Studio na aba Voz.' });
+      const effectiveKey = apiKey || readStoredGeminiKey() || process.env.GEMINI_API_KEY || '';
+      if (!effectiveKey) return sendJson(res, 400, { ok: false, error: 'Configure sua chave do Google AI Studio na aba Voz ou Modelos gratuitos.' });
       const targetVoice = voiceId || 'Charon';
       let extracted = null;
       let lastErr = '';
@@ -934,6 +1026,185 @@ async function handleTtsSpeak(body, res) {
   }
 }
 
+async function handleSttTranscribe(body, res) {
+  try {
+    const audioBase64 = String(body?.audioBase64 || '').trim();
+    const mimeType = String(body?.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+    const groqApiKey = String(body?.groqApiKey || '').trim();
+    const geminiApiKey = String(body?.geminiApiKey || readStoredGeminiKey() || process.env.GEMINI_API_KEY || '').trim();
+    const preferredProvider = String(body?.preferredProvider || '').trim();
+    const language = String(body?.language || 'pt-BR').trim();
+
+    if (!audioBase64) {
+      return sendJson(res, 400, { ok: false, error: 'Áudio vazio para transcrição.' });
+    }
+    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    if (audioBuffer.length < 300) {
+      return sendJson(res, 400, { ok: false, error: 'Áudio curto demais. Fale um pouco mais perto do microfone.' });
+    }
+    if (audioBuffer.length > 15 * 1024 * 1024) {
+      return sendJson(res, 413, { ok: false, error: 'Áudio grande demais (máx. 15 MB).' });
+    }
+
+    const order = [];
+    if (preferredProvider === 'groq' && groqApiKey) order.push('groq');
+    if (preferredProvider === 'gemini' && geminiApiKey) order.push('gemini');
+    if (groqApiKey && !order.includes('groq')) order.push('groq');
+    if (geminiApiKey && !order.includes('gemini')) order.push('gemini');
+
+    if (order.length === 0) {
+      return sendJson(res, 400, {
+        ok: false,
+        error: 'Configure sua chave do Google AI Studio (Gemini) ou Groq nas Configurações para transcrever o microfone em português.',
+      });
+    }
+
+    const extMap = {
+      'audio/webm': 'webm',
+      'audio/ogg': 'ogg',
+      'audio/mp4': 'm4a',
+      'audio/mpeg': 'mp3',
+      'audio/wav': 'wav',
+      'audio/x-wav': 'wav',
+    };
+    const fileExt = extMap[mimeType] || 'webm';
+    const errors = [];
+
+    for (const provider of order) {
+      if (provider === 'groq') {
+        for (const whisperModel of ['whisper-large-v3-turbo', 'whisper-large-v3']) {
+          try {
+            const form = new FormData();
+            form.append('file', new Blob([audioBuffer], { type: mimeType }), `vortex-audio.${fileExt}`);
+            form.append('model', whisperModel);
+            form.append('language', language.toLowerCase().startsWith('pt') ? 'pt' : language);
+            form.append('response_format', 'json');
+
+            const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${groqApiKey}` },
+              body: form,
+            });
+            if (!r.ok) {
+              errors.push(`Groq (${whisperModel}): HTTP ${r.status} ${parseGoogleErrorMessage(await r.text())}`);
+              continue;
+            }
+            const data = await r.json();
+            const text = String(data?.text || '').trim();
+            if (text) {
+              return sendJson(res, 200, { ok: true, text, provider: 'groq', model: whisperModel });
+            }
+            errors.push(`Groq (${whisperModel}): não detectou fala no áudio.`);
+            break;
+          } catch (err) {
+            errors.push(`Groq (${whisperModel}): ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      }
+
+      if (provider === 'gemini') {
+        const prompt =
+          'Transcreva exatamente o áudio falado em português brasileiro (pt-BR). Retorne SOMENTE o texto transcrito, sem comentários, sem aspas e sem formatação extra.';
+        // First try modern gemini-3.5-transcribe via v1beta/interactions
+        try {
+          const ir = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': geminiApiKey,
+            },
+            body: JSON.stringify({
+              model: 'gemini-3.5-transcribe',
+              input: [
+                { type: 'audio', data: audioBase64, mime_type: mimeType },
+                { type: 'text', text: prompt },
+              ],
+              store: false,
+            }),
+          });
+          if (ir.ok) {
+            const idata = await ir.json();
+            let txt = String(idata?.output_text || '').trim();
+            if (!txt && Array.isArray(idata?.steps)) {
+              for (const st of idata.steps) {
+                if (st?.type === 'model_output' && Array.isArray(st.content)) {
+                  txt = st.content
+                    .filter((c) => c?.type === 'text' && typeof c.text === 'string')
+                    .map((c) => c.text)
+                    .join(' ')
+                    .trim();
+                  if (txt) break;
+                }
+              }
+            }
+            if (txt) {
+              return sendJson(res, 200, { ok: true, text: txt, provider: 'gemini', model: 'gemini-3.5-transcribe' });
+            }
+          } else {
+            errors.push(`Gemini transcribe: HTTP ${ir.status} ${parseGoogleErrorMessage(await ir.text())}`);
+          }
+        } catch (err) {
+          errors.push(`Gemini transcribe: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        // Fallback: generateContent with discovered Flash model supporting audio inlineData
+        let availableModels = [];
+        try {
+          availableModels = await discoverGeminiModelsForKey(geminiApiKey);
+        } catch {
+          availableModels = [];
+        }
+        const modelCandidate = pickBestGeminiModel(availableModels, true);
+        try {
+          const r = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelCandidate)}:generateContent`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': geminiApiKey,
+              },
+              body: JSON.stringify({
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { inlineData: { mimeType, data: audioBase64 } },
+                      { text: prompt },
+                    ],
+                  },
+                ],
+              }),
+            }
+          );
+          if (r.ok) {
+            const data = await r.json();
+            const txt = (data.candidates?.[0]?.content?.parts || [])
+              .map((p) => p.text || '')
+              .join('')
+              .trim();
+            if (txt) {
+              return sendJson(res, 200, { ok: true, text: txt, provider: 'gemini', model: modelCandidate });
+            }
+            errors.push(`Gemini (${modelCandidate}): não detectou fala no áudio.`);
+          } else {
+            errors.push(`Gemini (${modelCandidate}): HTTP ${r.status} ${parseGoogleErrorMessage(await r.text())}`);
+          }
+        } catch (err) {
+          errors.push(`Gemini (${modelCandidate}): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+
+    return sendJson(res, 502, {
+      ok: false,
+      error: errors.join(' | ').slice(0, 320) || 'Não foi possível transcrever o áudio.',
+    });
+  } catch (err) {
+    return sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : 'Erro na transcrição.' });
+  }
+}
+
 function startLocalDesktopServer() {
   const distDir = path.join(__dirname, '..', 'dist');
   return new Promise((resolve) => {
@@ -973,6 +1244,10 @@ function startLocalDesktopServer() {
         if (pathname === '/api/tts/speak' && req.method === 'POST') {
           const body = await readJsonBody(req);
           return handleTtsSpeak(body, res);
+        }
+        if (pathname === '/api/stt/transcribe' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          return handleSttTranscribe(body, res);
         }
 
         // Static SPA hosting for packaged Windows app (http://127.0.0.1 enables Firebase Auth, Mic & Screen Share!)
@@ -1081,11 +1356,23 @@ function isSpotifyPlayingTitle(title) {
   return t.includes(' - ');
 }
 
+function broadcastExtensionStatus() {
+  const payload = {
+    connected: extensionClients.size > 0,
+    clients: extensionClients.size,
+    version: EXTENSION_VERSION,
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('vortex:extension-status-changed', payload);
+  }
+}
+
 function startExtensionBridge() {
   try {
     wss = new WebSocketServer({ host: '127.0.0.1', port: WS_PORT });
     wss.on('connection', (socket) => {
       extensionClients.add(socket);
+      broadcastExtensionStatus();
       socket.on('message', (data) => {
         try {
           const msg = JSON.parse(String(data));
@@ -1103,8 +1390,14 @@ function startExtensionBridge() {
           // ignore
         }
       });
-      socket.on('close', () => extensionClients.delete(socket));
-      socket.on('error', () => extensionClients.delete(socket));
+      socket.on('close', () => {
+        extensionClients.delete(socket);
+        broadcastExtensionStatus();
+      });
+      socket.on('error', () => {
+        extensionClients.delete(socket);
+        broadcastExtensionStatus();
+      });
     });
     wss.on('error', (err) => {
       console.error('Vortex WS bridge error:', err.message);
@@ -2385,6 +2678,68 @@ ipcMain.handle('vortex:extension-status', async () => {
     clients: extensionClients.size,
     version: EXTENSION_VERSION,
   };
+});
+
+ipcMain.handle('vortex:ai-studio-key-status', async (evt) => {
+  if (!assertMainWindowSender(evt) || !isUserAuthenticated) {
+    return { hasKey: false, verified: false, maskedKey: '', encryptionAvailable: isSafeStorageReady() };
+  }
+  return getAiStudioKeyStatus();
+});
+
+ipcMain.handle('vortex:ai-studio-key-verify-and-save', async (evt, rawKey) => {
+  if (!assertMainWindowSender(evt)) {
+    return { ok: false, error: 'Origem IPC não autorizada.' };
+  }
+  if (!isUserAuthenticated) {
+    return { ok: false, error: 'Faça login no Vortex Code antes de validar sua chave.' };
+  }
+  const apiKey = String(rawKey || '').trim();
+  if (!apiKey) {
+    return { ok: false, error: 'Cole sua chave do Google AI Studio antes de verificar.' };
+  }
+  if (apiKey.length < 16) {
+    return { ok: false, error: 'A chave informada é curta demais. Confira se copiou a API key completa.' };
+  }
+  if (!isSafeStorageReady()) {
+    return {
+      ok: false,
+      error: 'Criptografia segura do sistema (safeStorage) indisponível para salvar sua chave com segurança.',
+    };
+  }
+  try {
+    const models = await discoverGeminiModelsForKey(apiKey);
+    if (!models.length) {
+      return {
+        ok: false,
+        error: 'O Google reconheceu a chave, mas nenhum modelo Gemini com geração de texto está liberado nela.',
+      };
+    }
+    saveEncryptedGeminiKey(apiKey);
+    return {
+      ok: true,
+      message: 'Chave válida',
+      maskedKey: maskKeySafe(apiKey),
+      hasKey: true,
+      verified: true,
+      encryptionAvailable: true,
+      flashModel: pickBestGeminiModel(models, false),
+      flashLiteModel: pickBestGeminiModel(models, true),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Não foi possível validar a chave no Google AI Studio.',
+    };
+  }
+});
+
+ipcMain.handle('vortex:ai-studio-key-remove', async (evt) => {
+  if (!assertMainWindowSender(evt) || !isUserAuthenticated) {
+    return { ok: false };
+  }
+  removeEncryptedGeminiKey();
+  return { ok: true };
 });
 
 ipcMain.on('vortex:quick-action', (_evt, action) => {

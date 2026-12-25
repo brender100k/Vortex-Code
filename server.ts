@@ -541,14 +541,31 @@ app.post('/api/providers/verify', async (req: Request, res: Response) => {
     }
 
     if (providerId === 'gemini_voice') {
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-      );
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': apiKey },
+      });
       if (!r.ok) {
+        let detail = '';
+        try {
+          const errJson = (await r.json()) as { error?: { message?: string } };
+          detail = String(errJson?.error?.message || '').slice(0, 200);
+        } catch {
+          // ignore
+        }
+        const reason =
+          r.status === 400 || /api key not valid|invalid api key/i.test(detail)
+            ? 'Chave inválida: o Google AI Studio recusou esta API key. Confira se copiou corretamente.'
+            : r.status === 401
+              ? 'Chave não autorizada (HTTP 401). Gere uma nova chave no Google AI Studio.'
+              : r.status === 403
+                ? `Chave sem permissão (HTTP 403): ${detail || 'verifique as restrições da chave.'}`
+                : r.status === 429
+                  ? 'Limite de requisições atingido (HTTP 429). Tente novamente em instantes.'
+                  : `Erro ao validar chave (HTTP ${r.status}): ${detail || 'resposta inesperada do Google.'}`;
         res.status(401).json({
           ok: false,
           isFake: true,
-          error: `Chave Google AI Studio falsa ou inválida (HTTP ${r.status}). O Google recusou esta API key.`,
+          error: reason,
         });
         return;
       }
@@ -557,14 +574,14 @@ app.post('/api/providers/verify', async (req: Request, res: Response) => {
         res.status(401).json({
           ok: false,
           isFake: true,
-          error: 'Chave Google AI Studio inválida (nenhum modelo autorizado).',
+          error: 'Chave Google AI Studio reconhecida, mas nenhum modelo autorizado está disponível nela.',
         });
         return;
       }
-      // Always return 3 curated voices as requested
       res.json({
         ok: true,
         verifiedReal: true,
+        message: 'Chave válida',
         kind: 'voices',
         items: GEMINI_THREE_VOICES,
       });
@@ -1425,6 +1442,127 @@ app.post('/api/tts/speak', async (req: Request, res: Response) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Erro ao gerar voz.';
     res.status(500).json({ ok: false, error: message });
+  }
+});
+
+// Speech-to-Text endpoint (Groq Whisper / Gemini gemini-3.5-transcribe in pt-BR)
+app.post('/api/stt/transcribe', async (req: Request, res: Response) => {
+  try {
+    const audioBase64 = String(req.body?.audioBase64 || '').trim();
+    const mimeType = String(req.body?.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+    const groqApiKey = String(req.body?.groqApiKey || '').trim();
+    const geminiApiKey = String(req.body?.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    const preferredProvider = String(req.body?.preferredProvider || '').trim();
+    const language = String(req.body?.language || 'pt-BR').trim();
+
+    if (!audioBase64) {
+      res.status(400).json({ ok: false, error: 'Áudio vazio para transcrição.' });
+      return;
+    }
+    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    if (audioBuffer.length < 300) {
+      res.status(400).json({ ok: false, error: 'Áudio curto demais. Fale um pouco mais perto do microfone.' });
+      return;
+    }
+    if (audioBuffer.length > 15 * 1024 * 1024) {
+      res.status(413).json({ ok: false, error: 'Áudio grande demais (máx. 15 MB).' });
+      return;
+    }
+
+    const order: Array<'groq' | 'gemini'> = [];
+    if (preferredProvider === 'groq' && groqApiKey) order.push('groq');
+    if (preferredProvider === 'gemini' && geminiApiKey) order.push('gemini');
+    if (groqApiKey && !order.includes('groq')) order.push('groq');
+    if (geminiApiKey && !order.includes('gemini')) order.push('gemini');
+
+    if (order.length === 0) {
+      res.status(400).json({
+        ok: false,
+        error: 'Configure sua chave do Google AI Studio (Gemini) ou Groq nas Configurações para transcrever o microfone em português.',
+      });
+      return;
+    }
+
+    const extMap: Record<string, string> = {
+      'audio/webm': 'webm',
+      'audio/ogg': 'ogg',
+      'audio/mp4': 'm4a',
+      'audio/mpeg': 'mp3',
+      'audio/wav': 'wav',
+      'audio/x-wav': 'wav',
+    };
+    const fileExt = extMap[mimeType] || 'webm';
+    const errors: string[] = [];
+
+    for (const provider of order) {
+      if (provider === 'groq') {
+        for (const whisperModel of ['whisper-large-v3-turbo', 'whisper-large-v3']) {
+          try {
+            const form = new FormData();
+            form.append('file', new Blob([audioBuffer], { type: mimeType }), `vortex-audio.${fileExt}`);
+            form.append('model', whisperModel);
+            form.append('language', language.toLowerCase().startsWith('pt') ? 'pt' : language);
+            form.append('response_format', 'json');
+
+            const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${groqApiKey}` },
+              body: form,
+            });
+            if (!r.ok) {
+              errors.push(`Groq (${whisperModel}): HTTP ${r.status}`);
+              continue;
+            }
+            const data = (await r.json()) as { text?: string };
+            const text = String(data?.text || '').trim();
+            if (text) {
+              res.json({ ok: true, text, provider: 'groq', model: whisperModel });
+              return;
+            }
+            errors.push(`Groq (${whisperModel}): não detectou fala no áudio.`);
+            break;
+          } catch (err) {
+            errors.push(`Groq (${whisperModel}): ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      }
+
+      if (provider === 'gemini') {
+        try {
+          const audioAi = new GoogleGenAI({
+            apiKey: geminiApiKey,
+            apiVersion: 'v1beta',
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          });
+          const interaction = await audioAi.interactions.create({
+            model: 'gemini-3.5-transcribe',
+            input: [
+              { type: 'audio', data: audioBase64, mime_type: mimeType },
+              {
+                type: 'text',
+                text: 'Transcreva exatamente o áudio falado em português brasileiro (pt-BR). Retorne SOMENTE o texto transcrito, sem comentários, sem aspas e sem formatação extra.',
+              },
+            ],
+            store: false,
+          });
+          const txt = String(interaction.output_text || '').trim();
+          if (txt) {
+            res.json({ ok: true, text: txt, provider: 'gemini', model: 'gemini-3.5-transcribe' });
+            return;
+          }
+          errors.push('Gemini transcribe: não detectou fala no áudio.');
+        } catch (err) {
+          errors.push(`Gemini transcribe: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+
+    res.status(502).json({
+      ok: false,
+      error: errors.join(' | ').slice(0, 320) || 'Não foi possível transcrever o áudio.',
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Erro na transcrição.' });
   }
 });
 

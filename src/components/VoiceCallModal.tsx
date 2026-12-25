@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, PhoneOff, Volume2, VolumeX } from 'lucide-react';
-import { createSpeechRecognizer, stopSpeaking, unlockAudioOutput } from '../lib/speech';
+import {
+  createSpeechRecognizer,
+  isDesktopElectron,
+  startAudioRecording,
+  stopSpeaking,
+  transcribeAudioBlob,
+  unlockAudioOutput,
+  type RecordedAudioSession,
+} from '../lib/speech';
 import type { VoiceProviderId } from '../types/vortex';
 
 interface VoiceCallModalProps {
@@ -15,6 +23,10 @@ interface VoiceCallModalProps {
   liveStatus?: string;
   lastAiReply?: string;
   liveScreenActive: boolean;
+  groqApiKey?: string;
+  geminiApiKey?: string;
+  hasGeminiKey?: boolean;
+  preferredSttProvider?: 'groq' | 'gemini';
   onSendVoiceMessage: (transcript: string) => Promise<void>;
   onStopAiAudio: () => void;
 }
@@ -31,12 +43,17 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   liveStatus,
   lastAiReply,
   liveScreenActive,
+  groqApiKey,
+  geminiApiKey,
+  hasGeminiKey,
+  preferredSttProvider,
   onSendVoiceMessage,
   onStopAiAudio,
 }) => {
   const [micMuted, setMicMuted] = useState(false);
   const [aiMuted, setAiMuted] = useState(false);
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [lastError, setLastError] = useState('');
@@ -45,6 +62,10 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   const onCloseRef = useRef(onClose);
   const onSendVoiceMessageRef = useRef(onSendVoiceMessage);
   const onStopAiAudioRef = useRef(onStopAiAudio);
+  const groqKeyRef = useRef(groqApiKey || '');
+  const geminiKeyRef = useRef(geminiApiKey || '');
+  const hasGeminiKeyRef = useRef(Boolean(hasGeminiKey));
+  const preferredSttRef = useRef(preferredSttProvider);
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
@@ -54,8 +75,17 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   useEffect(() => {
     onStopAiAudioRef.current = onStopAiAudio;
   }, [onStopAiAudio]);
+  useEffect(() => {
+    groqKeyRef.current = groqApiKey || '';
+    geminiKeyRef.current = geminiApiKey || '';
+    hasGeminiKeyRef.current = Boolean(hasGeminiKey);
+    preferredSttRef.current = preferredSttProvider;
+  }, [geminiApiKey, groqApiKey, hasGeminiKey, preferredSttProvider]);
 
   const recognizerRef = useRef<ReturnType<typeof createSpeechRecognizer>>(null);
+  const mediaSessionRef = useRef<RecordedAudioSession | null>(null);
+  const speechDetectedRef = useRef(false);
+  const lastVoiceMsRef = useRef(0);
   const silenceTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const transcriptRef = useRef('');
@@ -108,6 +138,12 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
 
   const stopRecognition = useCallback(() => {
     clearTimers();
+    if (mediaSessionRef.current) {
+      const session = mediaSessionRef.current;
+      mediaSessionRef.current = null;
+      session.cancel();
+    }
+    speechDetectedRef.current = false;
     if (recognizerRef.current) {
       const rec = recognizerRef.current;
       recognizerRef.current = null;
@@ -130,6 +166,58 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+
+    if (isDesktopElectron()) {
+      const session = mediaSessionRef.current;
+      if (!session || inFlightRef.current || !openRef.current) return;
+      mediaSessionRef.current = null;
+      speechDetectedRef.current = false;
+      setIsUserSpeaking(false);
+      setIsTranscribing(true);
+      inFlightRef.current = true;
+      busyRef.current = true;
+      setLastError('');
+      try {
+        const recorded = await session.stop();
+        if (!recorded || recorded.blob.size < 500 || !openRef.current) {
+          return;
+        }
+        const stt = await transcribeAudioBlob({
+          blob: recorded.blob,
+          mimeType: recorded.mimeType,
+          groqApiKey: groqKeyRef.current,
+          geminiApiKey: geminiKeyRef.current,
+          preferredProvider: preferredSttRef.current,
+          language: 'pt-BR',
+        });
+        if (!openRef.current) return;
+        if (!stt.ok) {
+          setLastError(stt.error || 'Erro ao transcrever fala.');
+          return;
+        }
+        const text = (stt.text || '').trim();
+        if (!text) return;
+        setLiveTranscript(text);
+        await onSendVoiceMessageRef.current(text);
+        setLiveTranscript('');
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : 'Erro ao enviar fala.');
+      } finally {
+        setIsTranscribing(false);
+        inFlightRef.current = false;
+        busyRef.current = false;
+        if (openRef.current && !micMutedRef.current) {
+          if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+          restartTimerRef.current = window.setTimeout(() => {
+            if (openRef.current && !micMutedRef.current && !busyRef.current) {
+              startSmartListeningRef.current();
+            }
+          }, 220);
+        }
+      }
+      return;
+    }
+
     const text = transcriptRef.current.trim();
     transcriptRef.current = '';
     setLiveTranscript('');
@@ -159,14 +247,42 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
     }
   }, [stopRecognition]);
 
+  const flushAndSendRef = useRef(flushAndSend);
+  useEffect(() => {
+    flushAndSendRef.current = flushAndSend;
+  }, [flushAndSend]);
+
   const startSmartListening = useCallback(() => {
     if (
       !openRef.current ||
       micMutedRef.current ||
       busyRef.current ||
       inFlightRef.current ||
-      recognizerRef.current
+      recognizerRef.current ||
+      mediaSessionRef.current
     ) {
+      return;
+    }
+
+    if (isDesktopElectron()) {
+      if (!groqKeyRef.current && !geminiKeyRef.current && !hasGeminiKeyRef.current) {
+        setLastError(
+          'Adicione uma chave Groq ou Google AI Studio em Configurações para transcrever sua voz no desktop.'
+        );
+        return;
+      }
+      speechDetectedRef.current = false;
+      void (async () => {
+        const session = await startAudioRecording({
+          onError: (msg) => setLastError(msg),
+        });
+        if (!session) return;
+        if (!openRef.current || micMutedRef.current || busyRef.current || inFlightRef.current) {
+          session.cancel();
+          return;
+        }
+        mediaSessionRef.current = session;
+      })();
       return;
     }
 
@@ -274,6 +390,20 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
               for (let i = 0; i < data.length; i++) sum += data[i];
               const rms = Math.min(1, sum / data.length / 88);
               setMicLevel(rms);
+
+              if (isDesktopElectron() && mediaSessionRef.current && !inFlightRef.current) {
+                const now = performance.now();
+                if (rms > 0.14) {
+                  lastVoiceMsRef.current = now;
+                  if (!speechDetectedRef.current) {
+                    speechDetectedRef.current = true;
+                    setIsUserSpeaking(true);
+                  }
+                } else if (speechDetectedRef.current && now - lastVoiceMsRef.current > 950) {
+                  speechDetectedRef.current = false;
+                  void flushAndSendRef.current();
+                }
+              }
             } else {
               setMicLevel(0);
             }
@@ -341,15 +471,17 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
 
   const statusText = micMuted
     ? 'Microfone mutado'
-    : isThinking
-      ? liveStatus || 'Pensando rápido...'
-      : isAiSpeaking
-        ? aiMuted
-          ? 'IA respondendo (áudio mutado)'
-          : 'Vortex Code falando...'
-        : isUserSpeaking
-          ? 'Ouvindo o senhor... envia assim que pausar'
-          : 'Pronto — pode falar, senhor';
+    : isTranscribing
+      ? 'Transcrevendo fala...'
+      : isThinking
+        ? liveStatus || 'Pensando rápido...'
+        : isAiSpeaking
+          ? aiMuted
+            ? 'IA respondendo (áudio mutado)'
+            : 'Vortex Code falando...'
+          : isUserSpeaking
+            ? 'Ouvindo o senhor... envia assim que pausar'
+            : 'Pronto — pode falar, senhor';
 
   const voiceLabel =
     voiceProvider === 'browser'
@@ -414,7 +546,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
               if (isAiSpeaking) {
                 stopSpeaking();
                 onStopAiAudioRef.current();
-              } else if (transcriptRef.current.trim()) {
+              } else if (transcriptRef.current.trim() || (isDesktopElectron() && speechDetectedRef.current)) {
                 void flushAndSend();
               }
             }}
