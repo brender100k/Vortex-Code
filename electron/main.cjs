@@ -667,21 +667,27 @@ function startLocalDesktopServer() {
       }
     });
 
-    server.on('error', () => {
-      // Fallback to random free port if 47822 is busy
-      server.listen(0, '127.0.0.1', () => {
+    const tryPorts = [LOCAL_HTTP_PORT, 47823, 47824, 0];
+    let portIdx = 0;
+
+    const tryListen = () => {
+      const port = tryPorts[portIdx++];
+      server.listen(port, '127.0.0.1', () => {
         const addr = server.address();
         httpServer = server;
-        localServerUrl = `http://127.0.0.1:${addr.port}`;
+        const resolvedPort = typeof addr === 'object' && addr ? addr.port : port;
+        localServerUrl = `http://127.0.0.1:${resolvedPort}`;
         resolve(localServerUrl);
       });
+    };
+
+    server.on('error', () => {
+      if (portIdx < tryPorts.length) {
+        tryListen();
+      }
     });
 
-    server.listen(LOCAL_HTTP_PORT, '127.0.0.1', () => {
-      httpServer = server;
-      localServerUrl = `http://127.0.0.1:${LOCAL_HTTP_PORT}`;
-      resolve(localServerUrl);
-    });
+    tryListen();
   });
 }
 
@@ -1216,7 +1222,21 @@ ipcMain.on('vortex:quick-action', (_evt, action) => {
   }
 });
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.vortexcode.desktop');
   }
@@ -1254,13 +1274,32 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('before-quit', () => {
+  // Flush Chromium localStorage / IndexedDB / cookies to disk so login stays saved across PC shutdowns
+  try {
+    session.defaultSession.flushStorageData();
+  } catch {
+    // ignore
+  }
+});
+
 app.on('will-quit', () => {
+  try {
+    session.defaultSession.flushStorageData();
+  } catch {
+    // ignore
+  }
   globalShortcut.unregisterAll();
   if (wss) wss.close();
   if (httpServer) httpServer.close();
 });
 
 app.on('window-all-closed', () => {
+  try {
+    session.defaultSession.flushStorageData();
+  } catch {
+    // ignore
+  }
   if (!runInBackground || isQuitting) {
     app.quit();
   }

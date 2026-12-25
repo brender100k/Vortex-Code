@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
-import type { User } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
+  updatePassword,
+  type User,
+} from 'firebase/auth';
 import {
   Check,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Mic,
   Monitor,
@@ -18,6 +25,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { auth } from '../lib/firebase';
 import {
   ACTION_LABELS,
   ADMIN_EMAIL,
@@ -101,7 +109,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   >({});
   const [testingVoice, setTestingVoice] = useState(false);
 
+  // Change password state
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmNewPwd, setConfirmNewPwd] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdFeedback, setPwdFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [resetLinkBusy, setResetLinkBusy] = useState(false);
+
   const isAdmin = (user.email || '').toLowerCase() === ADMIN_EMAIL;
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdFeedback(null);
+    if (!user.email) {
+      setPwdFeedback({ kind: 'error', text: 'Não foi possível identificar o e-mail da conta.' });
+      return;
+    }
+    if (!currentPwd) {
+      setPwdFeedback({ kind: 'error', text: 'Digite sua senha atual para confirmar sua identidade.' });
+      return;
+    }
+    if (newPwd.length < 10) {
+      setPwdFeedback({ kind: 'error', text: 'A nova senha precisa ter pelo menos 10 caracteres.' });
+      return;
+    }
+    if (newPwd !== confirmNewPwd) {
+      setPwdFeedback({ kind: 'error', text: 'A confirmação da nova senha não coincide.' });
+      return;
+    }
+    if (newPwd === currentPwd) {
+      setPwdFeedback({ kind: 'error', text: 'A nova senha precisa ser diferente da senha atual.' });
+      return;
+    }
+
+    setPwdBusy(true);
+    try {
+      const cred = EmailAuthProvider.credential(user.email, currentPwd);
+      await reauthenticateWithCredential(user, cred);
+      await updatePassword(user, newPwd);
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmNewPwd('');
+      setPwdFeedback({
+        kind: 'ok',
+        text: 'Senha alterada com sucesso! Suas chaves de API e conversas continuam salvas na conta.',
+      });
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const map: Record<string, string> = {
+        'auth/wrong-password': 'A senha atual está incorreta.',
+        'auth/invalid-credential': 'A senha atual está incorreta.',
+        'auth/weak-password': 'A nova senha é fraca. Use pelo menos 10 caracteres.',
+        'auth/too-many-requests': 'Muitas tentativas. Aguarde um pouco e tente novamente.',
+        'auth/requires-recent-login': 'Saia e entre novamente antes de alterar a senha.',
+      };
+      setPwdFeedback({
+        kind: 'error',
+        text: map[code] || (err instanceof Error ? err.message : 'Não foi possível trocar a senha.'),
+      });
+    } finally {
+      setPwdBusy(false);
+    }
+  };
+
+  const handleSendResetLinkInSettings = async () => {
+    if (!user.email) return;
+    setResetLinkBusy(true);
+    setPwdFeedback(null);
+    try {
+      auth.languageCode = 'pt-BR';
+      await sendPasswordResetEmail(auth, user.email);
+      setPwdFeedback({
+        kind: 'ok',
+        text: `Enviamos um link de troca de senha para ${user.email}. Confira também Spam / Lixo eletrônico.`,
+      });
+    } catch (err) {
+      setPwdFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao enviar link de redefinição.',
+      });
+    } finally {
+      setResetLinkBusy(false);
+    }
+  };
 
   React.useEffect(() => {
     if (open) setTab(initialTab);
@@ -718,6 +812,107 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {profile.runInBackground ? 'Ativado' : 'Desativado'}
                     </button>
                   </div>
+                </div>
+
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-[#E53935]" />
+                      <h4 className="font-display text-sm font-semibold text-white">
+                        Trocar senha da conta
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={resetLinkBusy}
+                      onClick={() => void handleSendResetLinkInSettings()}
+                      className="text-xs text-[#9AA2AE] underline-offset-2 hover:text-white hover:underline disabled:opacity-50"
+                    >
+                      {resetLinkBusy ? 'Enviando...' : 'Prefiro receber link por e-mail'}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs text-[#8E96A4]">
+                    Conta atual: <span className="font-mono text-[#D0D5DD]">{user.email}</span>.
+                    Trocar a senha mantém todas as suas chaves de API e conversas intactas.
+                  </p>
+
+                  <form onSubmit={handleChangePassword} className="mt-3 space-y-2.5">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[#A4ACB8]">
+                        Senha atual
+                      </label>
+                      <input
+                        type="password"
+                        value={currentPwd}
+                        onChange={(e) => setCurrentPwd(e.target.value)}
+                        placeholder="Digite sua senha atual"
+                        autoComplete="current-password"
+                        className="w-full rounded-lg border border-[#2A2D35] bg-[#0F1012] px-3 py-2 text-xs text-[#F2F3F5] placeholder-[#565E6B] focus:border-[#4A505E]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <div className="mb-1 flex items-center justify-between">
+                          <label className="text-[11px] font-medium text-[#A4ACB8]">
+                            Nova senha
+                          </label>
+                          <span
+                            className={`text-[10.5px] tabular-nums ${
+                              newPwd.length >= 10 ? 'text-[#4ADE80]' : 'text-[#7E8794]'
+                            }`}
+                          >
+                            {newPwd.length}/10+
+                          </span>
+                        </div>
+                        <input
+                          type="password"
+                          value={newPwd}
+                          onChange={(e) => setNewPwd(e.target.value)}
+                          placeholder="Mínimo 10 caracteres"
+                          autoComplete="new-password"
+                          className="w-full rounded-lg border border-[#2A2D35] bg-[#0F1012] px-3 py-2 text-xs text-[#F2F3F5] placeholder-[#565E6B] focus:border-[#4A505E]"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-[#A4ACB8]">
+                          Confirmar nova senha
+                        </label>
+                        <input
+                          type="password"
+                          value={confirmNewPwd}
+                          onChange={(e) => setConfirmNewPwd(e.target.value)}
+                          placeholder="Repita a nova senha"
+                          autoComplete="new-password"
+                          className="w-full rounded-lg border border-[#2A2D35] bg-[#0F1012] px-3 py-2 text-xs text-[#F2F3F5] placeholder-[#565E6B] focus:border-[#4A505E]"
+                        />
+                      </div>
+                    </div>
+
+                    {pwdFeedback && (
+                      <p
+                        className={`text-xs ${
+                          pwdFeedback.kind === 'ok' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'
+                        }`}
+                      >
+                        {pwdFeedback.text}
+                      </p>
+                    )}
+
+                    <div className="pt-1">
+                      <button
+                        type="submit"
+                        disabled={pwdBusy}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] disabled:opacity-60"
+                      >
+                        {pwdBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <KeyRound className="h-3.5 w-3.5" />
+                        )}
+                        <span>Atualizar senha</span>
+                      </button>
+                    </div>
+                  </form>
                 </div>
 
                 <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">

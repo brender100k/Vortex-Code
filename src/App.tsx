@@ -29,7 +29,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { auth } from './lib/firebase';
+import { auth, isAuthFlowInProgress } from './lib/firebase';
 import {
   appendMessage,
   createConversation,
@@ -247,6 +247,15 @@ function VortexWorkspace() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
+      if (nextUser && !nextUser.emailVerified) {
+        // Never allow unverified accounts into the workspace or floating panel
+        setUser(null);
+        setAuthReady(true);
+        if (!isAuthFlowInProgress()) {
+          void signOut(auth);
+        }
+        return;
+      }
       setUser(nextUser);
       setAuthReady(true);
     });

@@ -1,13 +1,47 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+import { browserLocalPersistence, getAuth, setPersistence } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+// Safe conditional Firebase App Check (activates automatically once a reCAPTCHA v3 site key is configured)
+const recaptchaSiteKey = (
+  import.meta.env.VITE_RECAPTCHA_SITE_KEY ||
+  firebaseConfig.recaptchaSiteKey ||
+  ''
+).trim();
+const isLocalDesktopOrigin =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+
+if (recaptchaSiteKey && typeof window !== 'undefined' && !isLocalDesktopOrigin) {
+  try {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (err) {
+    console.warn('App Check initialization skipped:', err instanceof Error ? err.message : err);
+  }
+}
+
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 auth.languageCode = 'pt-BR';
+// Ensure login session ALWAYS survives closing the app, quitting background tray, and PC restarts/shutdowns
+void setPersistence(auth, browserLocalPersistence).catch(() => {});
 export { firebaseConfig };
+
+// Prevents onAuthStateChanged from auto-signing out during the brief window between account creation and sendEmailVerification()
+let authFlowInProgress = false;
+export function setAuthFlowInProgress(active: boolean) {
+  authFlowInProgress = active;
+}
+export function isAuthFlowInProgress(): boolean {
+  return authFlowInProgress;
+}
 
 export enum OperationType {
   CREATE = 'create',

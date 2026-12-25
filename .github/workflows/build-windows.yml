@@ -25,8 +25,8 @@ jobs:
       - name: Install project dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Install Electron & electron-builder for Windows packaging
-        run: npm install --save-dev --legacy-peer-deps electron electron-builder
+      - name: Install Electron, electron-builder & rcedit for Windows packaging
+        run: npm install --save-dev --legacy-peer-deps electron electron-builder rcedit@4.0.1
 
       - name: Build frontend (Vite)
         run: npm run build

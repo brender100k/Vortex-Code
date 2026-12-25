@@ -1,15 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signOut,
   updateProfile,
 } from 'firebase/auth';
-import { AlertCircle, ArrowRight, CheckCircle2, Loader2, ShieldCheck } from 'lucide-react';
-import { auth, firebaseConfig } from '../lib/firebase';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Loader2,
+  MailCheck,
+  ShieldCheck,
+} from 'lucide-react';
+import { auth, firebaseConfig, setAuthFlowInProgress } from '../lib/firebase';
 import { MatrixRedBackground } from './MatrixRedBackground';
 
 type AuthMode = 'login' | 'signup' | 'reset';
+const MIN_PASSWORD_LENGTH = 10;
 
 export const VortexLogoMark: React.FC<{ className?: string }> = ({ className = 'h-7 w-7' }) => (
   <img
@@ -28,18 +38,20 @@ export const AuthScreen: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [resetSentTo, setResetSentTo] = useState('');
-  const [resetCooldown, setResetCooldown] = useState(0);
+  const [needsVerifyEmail, setNeedsVerifyEmail] = useState('');
+  const [cooldown, setCooldown] = useState(0);
 
   useEffect(() => {
-    if (resetCooldown <= 0) return;
+    if (cooldown <= 0) return;
     const t = window.setInterval(() => {
-      setResetCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(t);
-  }, [resetCooldown]);
+  }, [cooldown]);
 
   const mapAuthError = (err: unknown): string => {
     const code =
@@ -50,16 +62,49 @@ export const AuthScreen: React.FC = () => {
       'auth/invalid-credential': 'E-mail ou senha incorretos.',
       'auth/user-not-found': 'Nenhuma conta encontrada com este e-mail.',
       'auth/wrong-password': 'Senha incorreta.',
-      'auth/email-already-in-use': 'Este e-mail já está cadastrado. Tente entrar.',
-      'auth/weak-password': 'A senha precisa ter pelo menos 6 caracteres.',
+      'auth/email-already-in-use': 'Este e-mail já está cadastrado. Tente entrar ou confirmar sua caixa de entrada.',
+      'auth/weak-password': `A senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`,
       'auth/invalid-email': 'Digite um endereço de e-mail válido.',
       'auth/too-many-requests': 'Muitas tentativas. Aguarde alguns instantes e tente novamente.',
       'auth/network-request-failed': 'Sem conexão com a internet para falar com o servidor.',
-      'auth/unauthorized-domain': 'Domínio não autorizado no Firebase Auth. Tente enviar novamente pelo aplicativo.',
+      'auth/unauthorized-domain': 'Domínio não autorizado no Firebase Auth.',
       'auth/operation-not-allowed': 'O login por E-mail/Senha não está ativo no projeto Firebase.',
       'auth/missing-email': 'Informe seu e-mail para continuar.',
     };
     return map[code] || (err instanceof Error ? err.message : 'Erro ao autenticar.');
+  };
+
+  const handleResendVerification = async () => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      setError('Informe seu e-mail e senha acima para reenviar o link de confirmação.');
+      return;
+    }
+    if (cooldown > 0) return;
+
+    setResendingVerify(true);
+    setError('');
+    setInfo('');
+    setAuthFlowInProgress(true);
+    try {
+      auth.languageCode = 'pt-BR';
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      if (cred.user.emailVerified) {
+        await cred.user.getIdToken(true);
+        setAuthFlowInProgress(false);
+        return;
+      }
+      await sendEmailVerification(cred.user);
+      await signOut(auth);
+      setNeedsVerifyEmail(cleanEmail);
+      setCooldown(30);
+      setInfo(`Reenviamos o link de confirmação para ${cleanEmail}.`);
+    } catch (err) {
+      setError(mapAuthError(err));
+    } finally {
+      setAuthFlowInProgress(false);
+      setResendingVerify(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -73,39 +118,62 @@ export const AuthScreen: React.FC = () => {
       return;
     }
 
-    if (mode === 'reset' && resetCooldown > 0) {
-      return;
-    }
+    if (mode === 'reset' && cooldown > 0) return;
 
     setLoading(true);
     try {
       if (mode === 'login') {
-        await signInWithEmailAndPassword(auth, cleanEmail, password);
+        setNeedsVerifyEmail('');
+        setAuthFlowInProgress(true);
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        await cred.user.reload();
+        if (!cred.user.emailVerified) {
+          await signOut(auth);
+          setNeedsVerifyEmail(cleanEmail);
+          setError(
+            'Confirme seu e-mail antes de entrar. Verifique sua caixa de entrada e a pasta Spam / Lixo eletrônico.'
+          );
+          return;
+        }
+        // Force fresh ID token so Firestore immediately sees email_verified == true
+        await cred.user.getIdToken(true);
       } else if (mode === 'signup') {
-        if (password.length < 6) {
-          setError('A senha precisa ter pelo menos 6 caracteres.');
-          setLoading(false);
+        if (password.length < MIN_PASSWORD_LENGTH) {
+          setError(`A senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`);
           return;
         }
         if (password !== confirmPassword) {
           setError('As senhas não coincidem.');
-          setLoading(false);
           return;
         }
+
+        setAuthFlowInProgress(true);
+        auth.languageCode = 'pt-BR';
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         if (name.trim()) {
           await updateProfile(cred.user, { displayName: name.trim().slice(0, 60) });
         }
+        await sendEmailVerification(cred.user);
+        await signOut(auth);
+
+        setNeedsVerifyEmail(cleanEmail);
+        setCooldown(30);
+        setMode('login');
+        setConfirmPassword('');
+        setInfo(
+          `Conta criada! Enviamos o link de confirmação para ${cleanEmail}. Só é possível entrar após confirmar o e-mail.`
+        );
       } else {
         auth.languageCode = 'pt-BR';
         await sendPasswordResetEmail(auth, cleanEmail);
         setResetSentTo(cleanEmail);
-        setResetCooldown(30);
+        setCooldown(30);
         setInfo(`Solicitação de redefinição enviada para ${cleanEmail}.`);
       }
     } catch (err) {
       setError(mapAuthError(err));
     } finally {
+      setAuthFlowInProgress(false);
       setLoading(false);
     }
   };
@@ -144,6 +212,7 @@ export const AuthScreen: React.FC = () => {
                   setMode(tab.id);
                   setError('');
                   setInfo('');
+                  setResetSentTo('');
                 }}
                 className={`rounded-md py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   mode === tab.id
@@ -186,12 +255,28 @@ export const AuthScreen: React.FC = () => {
 
             {mode !== 'reset' && (
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#B0B7C3]">Senha</label>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label className="block text-xs font-medium text-[#B0B7C3]">Senha</label>
+                  {mode === 'signup' && (
+                    <span
+                      className={`text-[11px] tabular-nums ${
+                        password.length >= MIN_PASSWORD_LENGTH ? 'text-[#4ADE80]' : 'text-[#7E8794]'
+                      }`}
+                    >
+                      {password.length}/{MIN_PASSWORD_LENGTH}+ caracteres
+                    </span>
+                  )}
+                </div>
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mínimo 6 caracteres"
+                  placeholder={
+                    mode === 'signup'
+                      ? `Mínimo ${MIN_PASSWORD_LENGTH} caracteres`
+                      : 'Digite sua senha'
+                  }
+                  minLength={mode === 'signup' ? MIN_PASSWORD_LENGTH : undefined}
                   required
                   className="w-full rounded-lg border border-[#2C303A] bg-[#0D0E12] px-3.5 py-2.5 text-sm text-[#F2F3F5] placeholder-[#5A6270] transition-colors focus:border-[#E53935]/70"
                   autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
@@ -209,6 +294,7 @@ export const AuthScreen: React.FC = () => {
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Repita a senha"
+                  minLength={MIN_PASSWORD_LENGTH}
                   required
                   className="w-full rounded-lg border border-[#2C303A] bg-[#0D0E12] px-3.5 py-2.5 text-sm text-[#F2F3F5] placeholder-[#5A6270] transition-colors focus:border-[#E53935]/70"
                   autoComplete="new-password"
@@ -217,9 +303,30 @@ export const AuthScreen: React.FC = () => {
             )}
 
             {error && (
-              <div className="flex items-start gap-2 rounded-lg border border-[#E53935]/45 bg-[#E53935]/12 px-3 py-2.5 text-xs text-[#FCA5A5]">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
-                <span>{error}</span>
+              <div className="space-y-2 rounded-lg border border-[#E53935]/45 bg-[#E53935]/12 px-3 py-2.5 text-xs text-[#FCA5A5]">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
+                  <span>{error}</span>
+                </div>
+                {needsVerifyEmail && mode === 'login' && (
+                  <button
+                    type="button"
+                    disabled={resendingVerify || cooldown > 0}
+                    onClick={() => void handleResendVerification()}
+                    className="ml-6 inline-flex items-center gap-1.5 font-medium text-white underline underline-offset-2 hover:text-[#FCA5A5] disabled:opacity-50"
+                  >
+                    {resendingVerify ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <MailCheck className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {cooldown > 0
+                        ? `Reenviar confirmação em ${cooldown}s`
+                        : 'Reenviar e-mail de confirmação'}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -229,6 +336,13 @@ export const AuthScreen: React.FC = () => {
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#4ADE80]" />
                   <span className="font-medium text-[#DCFCE7]">{info}</span>
                 </div>
+                {mode === 'login' && needsVerifyEmail && (
+                  <p className="pl-6 text-[11px] text-[#BBF7D0]/90">
+                    Abra seu e-mail (confira também <strong className="text-white">Spam</strong> ou{' '}
+                    <strong className="text-white">Lixo eletrônico</strong>), clique no link de
+                    verificação e depois entre normalmente.
+                  </p>
+                )}
                 {mode === 'reset' && resetSentTo && (
                   <p className="pl-6 text-[11px] text-[#BBF7D0]/90">
                     Confira a pasta <strong className="text-white">Spam</strong>,{' '}
@@ -238,8 +352,7 @@ export const AuthScreen: React.FC = () => {
                       noreply@{firebaseConfig.projectId}.firebaseapp.com
                     </span>
                     ). Se não chegar em alguns minutos, confirme se digitou exatamente o mesmo
-                    e-mail usado ao criar a conta — por segurança, o sistema não revela se um
-                    e-mail existe.
+                    e-mail usado ao criar a conta.
                   </p>
                 )}
               </div>
@@ -247,7 +360,7 @@ export const AuthScreen: React.FC = () => {
 
             <button
               type="submit"
-              disabled={loading || (mode === 'reset' && resetCooldown > 0)}
+              disabled={loading || (mode === 'reset' && cooldown > 0)}
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#DC2626] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? (
@@ -258,9 +371,9 @@ export const AuthScreen: React.FC = () => {
                     {mode === 'login'
                       ? 'Entrar no Vortex Code'
                       : mode === 'signup'
-                        ? 'Criar conta'
-                        : resetCooldown > 0
-                          ? `Reenviar link em ${resetCooldown}s`
+                        ? 'Criar conta e verificar e-mail'
+                        : cooldown > 0
+                          ? `Reenviar link em ${cooldown}s`
                           : 'Enviar link de recuperação'}
                   </span>
                   <ArrowRight className="h-4 w-4" />
@@ -270,7 +383,7 @@ export const AuthScreen: React.FC = () => {
           </form>
 
           <div className="mt-4 flex items-center justify-between text-xs text-[#7E8794]">
-            <span>Acesso exclusivo por e-mail e senha</span>
+            <span>Verificação de e-mail obrigatória</span>
             {mode === 'login' && (
               <button
                 type="button"
@@ -278,6 +391,7 @@ export const AuthScreen: React.FC = () => {
                   setMode('reset');
                   setError('');
                   setInfo('');
+                  setNeedsVerifyEmail('');
                 }}
                 className="text-[#C8CDD6] underline-offset-2 hover:text-white hover:underline"
               >

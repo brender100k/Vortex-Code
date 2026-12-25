@@ -6,9 +6,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Core Primitives
+    // Core Primitives — requires authenticated AND email-verified account
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null
+        && request.auth.token.email_verified == true;
     }
 
     function isOwner(userId) {

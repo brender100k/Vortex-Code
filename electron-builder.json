@@ -1,7 +1,9 @@
 {
   "appId": "com.vortexcode.desktop",
   "productName": "Vortex Code",
+  "icon": "electron/icon.ico",
   "npmRebuild": false,
+  "afterPack": "electron/embed-icon.cjs",
   "directories": {
     "output": "release"
   },
@@ -23,12 +25,15 @@
   },
   "nsis": {
     "oneClick": false,
+    "perMachine": false,
     "allowToChangeInstallationDirectory": true,
-    "createDesktopShortcut": true,
+    "createDesktopShortcut": "always",
     "createStartMenuShortcut": true,
     "shortcutName": "Vortex Code",
+    "uninstallDisplayName": "Vortex Code",
     "installerIcon": "electron/icon.ico",
     "uninstallerIcon": "electron/icon.ico",
-    "installerHeaderIcon": "electron/icon.ico"
+    "installerHeaderIcon": "electron/icon.ico",
+    "runAfterFinish": true
   }
 }
