@@ -1,5 +1,5 @@
 export const ADMIN_EMAIL = 'brender2028@gmail.com';
-export const EXTENSION_VERSION = '1.2.0';
+export const EXTENSION_VERSION = '1.3.0';
 
 export type ChatProviderId =
   | 'free_gemini'
@@ -29,6 +29,7 @@ export type ActionType =
   | 'open_url'
   | 'youtube_play'
   | 'spotify_play'
+  | 'music_control'
   | 'open_app'
   | 'close_app'
   | 'lock_screen'
@@ -38,14 +39,88 @@ export type ActionType =
   | 'powershell'
   | 'system_power'
   | 'screenshot'
-  | 'browser_control';
+  | 'browser_control'
+  | 'alarm_create'
+  | 'alarm_list'
+  | 'alarm_delete';
+
+export type MusicPlatform = 'spotify' | 'youtube';
+
+export type MusicControlAction =
+  | 'pause'
+  | 'resume'
+  | 'toggle'
+  | 'next'
+  | 'prev'
+  | 'volume_up'
+  | 'volume_down'
+  | 'mute'
+  | 'repeat'
+  | 'restart'
+  | 'now_playing';
+
+export interface MusicTimingStep {
+  step: string;
+  ms: number;
+}
+
+export interface MusicState {
+  title: string;
+  artist?: string;
+  source: 'spotify' | 'youtube' | 'none';
+  playing: boolean;
+  volume?: number;
+  muted?: boolean;
+  repeat?: boolean;
+  url?: string;
+  updatedAt?: number;
+}
 
 export type DesktopExecutorActionType =
   | 'open_app'
   | 'lock_screen'
   | 'run_command'
   | 'shutdown'
-  | 'restart';
+  | 'restart'
+  | 'alarm_create'
+  | 'alarm_list'
+  | 'alarm_delete';
+
+export interface CommandLineAnalysis {
+  line: string;
+  summary: string;
+  danger?: string;
+}
+
+export interface CommandSafetyAnalysis {
+  blocked: boolean;
+  blockReason?: string;
+  severity: 'safe' | 'caution' | 'danger';
+  needsUac: boolean;
+  isLongTask: boolean;
+  warnings: string[];
+  lines: CommandLineAnalysis[];
+}
+
+export interface ActionLiveProgress {
+  id: string;
+  title: string;
+  outputTail: string;
+  elapsedMs: number;
+  status: 'running' | 'verifying' | 'done';
+  requiresUac?: boolean;
+}
+
+export interface AlarmItem {
+  id: string;
+  taskName: string;
+  title: string;
+  time: string;
+  recurrence: 'once' | 'daily' | 'weekdays';
+  date?: string;
+  nextRunTime?: string;
+  state?: string;
+}
 
 export type ActionHistoryStatus =
   | 'pending_confirm'
@@ -87,6 +162,10 @@ export interface ActionExecutionResponse {
   blocked?: boolean;
   stopped?: boolean;
   cancelled?: boolean;
+  verifiedInstalled?: boolean;
+  openedApp?: boolean;
+  openedAppDetail?: string;
+  uacDenied?: boolean;
 }
 
 export type ActionStatus =
@@ -160,12 +239,141 @@ export interface PermissionRule {
   createdAt?: unknown;
 }
 
+export type WorkspaceMode = 'chat' | 'dev';
+
+export interface DevProjectFileEntry {
+  path: string;
+  size: number;
+  isDirectory: boolean;
+}
+
+export interface DevFileChange {
+  path: string;
+  action: 'create' | 'edit' | 'delete';
+  beforeContent: string;
+  afterContent: string;
+  addedLines: number;
+  removedLines: number;
+  error?: string;
+}
+
+export interface DevProjectInfo {
+  name: string;
+  path: string;
+  isDesktopFolder: boolean;
+  files: DevProjectFileEntry[];
+}
+
+export type DevRuntimeKind = 'python' | 'node';
+export type DevRunMode = 'run' | 'install';
+
+export interface DevRuntimeInfo {
+  installed: boolean;
+  version: string;
+  binary: string;
+  canInstallPackages: boolean;
+}
+
+export interface DevRuntimesStatus {
+  python: DevRuntimeInfo;
+  node: DevRuntimeInfo;
+}
+
+export interface DevRunPlan {
+  ok: boolean;
+  confirmationId?: string;
+  runtime?: DevRuntimeKind;
+  mode?: DevRunMode;
+  cwd?: string;
+  entryFile?: string;
+  packages?: string[];
+  commandDisplay?: string;
+  missingRuntime?: boolean;
+  error?: string;
+}
+
+export interface DevRunEvent {
+  runId: string;
+  type: 'stdout' | 'stderr' | 'status' | 'exit';
+  text?: string;
+  exitCode?: number | null;
+  signal?: string | null;
+  stopped?: boolean;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface DevRunState {
+  status: 'idle' | 'running' | 'success' | 'error' | 'stopped';
+  runId: string | null;
+  runtime: DevRuntimeKind | null;
+  mode: DevRunMode | null;
+  commandDisplay: string;
+  entryFile: string;
+  logs: Array<{ type: 'stdout' | 'stderr' | 'meta'; text: string }>;
+  exitCode: number | null;
+  durationMs: number | null;
+  missingRuntime: DevRuntimeKind | null;
+  errorText: string;
+}
+
+export interface DevCompileResult {
+  ok: boolean;
+  html?: string;
+  mode?: 'static' | 'build' | 'virtual';
+  errors: string[];
+  warnings: string[];
+  errorSummaryPt?: string;
+  missingNode?: boolean;
+  needsPackageConfirmation?: boolean;
+  unknownPackages?: string[];
+  whiteScreenDetected?: boolean;
+  consoleErrors?: string[];
+  brokenLinks?: string[];
+  desktopOverflow?: boolean;
+  mobileOverflow?: boolean;
+  testedButtons?: number;
+  desktopScreenshot?: string;
+  mobileScreenshot?: string;
+}
+
+export interface DevPreviewServerStatus {
+  running: boolean;
+  url: string;
+  port: number;
+  projectRoot: string;
+  mode?: 'dist' | 'static';
+}
+
+export interface DevProgressItem {
+  label: string;
+  status: 'done' | 'active' | 'error';
+}
+
+export interface DevProjectCardData {
+  projectName: string;
+  fileCount: number;
+  compiledOk: boolean;
+  compileError?: string;
+  missingNode?: boolean;
+  needsPackageConfirmation?: boolean;
+  unknownPackages?: string[];
+  desktopScreenshot?: string;
+  mobileScreenshot?: string;
+  attempts: number;
+  readyAt: string;
+}
+
 export interface Conversation {
   id: string;
   ownerId: string;
   title: string;
   model: string;
   provider: ChatProviderId;
+  pinned?: boolean;
+  mode?: WorkspaceMode;
+  projectName?: string;
+  projectPath?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -175,6 +383,11 @@ export interface VortexAction {
   title: string;
   payload: string;
   description?: string;
+  installTarget?: string;
+  requiresUac?: boolean;
+  attempt?: number;
+  maxAttempts?: number;
+  safety?: CommandSafetyAnalysis;
 }
 
 export interface AttachmentPayload {
@@ -206,6 +419,12 @@ export interface ChatMessage {
   thoughtSummary?: string;
   streaming?: boolean;
   liveStatus?: string;
+  isError?: boolean;
+  failedPrompt?: string;
+  modelUsed?: string;
+  devChanges?: DevFileChange[];
+  devProgress?: DevProgressItem[];
+  devProjectCard?: DevProjectCardData;
 }
 
 export interface ProviderCatalogMeta {
@@ -339,8 +558,9 @@ export const ELEVENLABS_CURATED_VOICES: ProviderVoiceItem[] = [
 
 export const ACTION_LABELS: Record<string, string> = {
   open_url: 'Abrir sites e URLs no navegador',
-  youtube_play: 'Abrir e buscar vídeos/músicas no YouTube',
-  spotify_play: 'Abrir e tocar músicas no Spotify (App ou Web)',
+  youtube_play: 'Tocar músicas no YouTube pela aba dedicada',
+  spotify_play: 'Tocar músicas no Spotify Web pela aba dedicada',
+  music_control: 'Controlar música (pausar, próxima, volume, repetir)',
   open_app: 'Abrir aplicativos do Windows',
   close_app: 'Fechar aplicativos do Windows',
   lock_screen: 'Bloquear a tela do Windows',
@@ -351,6 +571,9 @@ export const ACTION_LABELS: Record<string, string> = {
   system_power: 'Desligar, reiniciar, suspender ou bloquear a tela do computador',
   screenshot: 'Capturar ou ver a tela do PC ao vivo',
   browser_control: 'Controlar abas pela extensão (Opera GX / Chrome / Edge)',
+  alarm_create: 'Criar alarme no Agendador de Tarefas do Windows',
+  alarm_list: 'Listar alarmes do Agendador de Tarefas do Windows',
+  alarm_delete: 'Apagar alarme do Agendador de Tarefas do Windows',
 };
 
 export interface VortexDesktopBridge {
@@ -372,24 +595,61 @@ export interface VortexDesktopBridge {
     source?: string;
     error?: string;
   }>;
-  playMusic: (input: { platform: 'spotify' | 'youtube'; query: string }) => Promise<{
+  playMusic: (input: {
+    platform: 'spotify' | 'youtube';
+    query: string;
+    newTab?: boolean;
+    focus?: boolean;
+  }) => Promise<{
     ok: boolean;
     confirmed: boolean;
+    playing?: boolean;
     source: 'spotify' | 'youtube' | 'none';
     fallbackFrom?: 'spotify';
     spotifyReason?: string;
+    notLoggedIn?: boolean;
     title?: string;
+    artist?: string;
     url?: string;
     message?: string;
     error?: string;
+    timings?: MusicTimingStep[];
+    reusedTab?: boolean;
   }>;
+  musicControl?: (action: MusicControlAction) => Promise<{
+    ok: boolean;
+    action: MusicControlAction;
+    playing?: boolean;
+    title?: string;
+    artist?: string;
+    source?: 'spotify' | 'youtube' | 'none';
+    volume?: number;
+    muted?: boolean;
+    repeat?: boolean;
+    url?: string;
+    error?: string;
+    timings?: MusicTimingStep[];
+  }>;
+  getMusicState?: () => Promise<MusicState | null>;
   setFloatingPanel: (enabled: boolean) => Promise<void>;
   setBackgroundMode: (enabled: boolean) => Promise<void>;
   setAuthState?: (signedIn: boolean) => Promise<void>;
   syncFloatingState?: (state: { hasVision: boolean; liveScreenActive: boolean }) => void;
-  getExtensionStatus: () => Promise<{ connected: boolean; clients: number; version?: string }>;
+  getExtensionStatus: () => Promise<{
+    connected: boolean;
+    clients: number;
+    version?: string;
+    connectedVersion?: string;
+    needsReload?: boolean;
+  }>;
   onExtensionStatusChange?: (
-    callback: (status: { connected: boolean; clients: number; version?: string }) => void
+    callback: (status: {
+      connected: boolean;
+      clients: number;
+      version?: string;
+      connectedVersion?: string;
+      needsReload?: boolean;
+    }) => void
   ) => () => void;
   getAiStudioKeyStatus?: () => Promise<{
     hasKey: boolean;
@@ -418,7 +678,14 @@ export interface VortexDesktopBridge {
   prepareAction?: (input: {
     action: VortexAction;
     sourceMeta?: ActionSourceMeta;
-  }) => Promise<{ ok: boolean; confirmationId?: string; entry?: ActionHistoryEntry; blocked?: boolean; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    confirmationId?: string;
+    entry?: ActionHistoryEntry;
+    blocked?: boolean;
+    error?: string;
+    safety?: CommandSafetyAnalysis;
+  }>;
   executeAction?: (input: {
     action: VortexAction;
     confirmationId?: string;
@@ -427,9 +694,73 @@ export interface VortexDesktopBridge {
   }) => Promise<ActionExecutionResponse>;
   cancelPendingAction?: (confirmationId: string, reason?: string) => Promise<{ ok: boolean; entry?: ActionHistoryEntry }>;
   stopAction?: (actionId?: string) => Promise<{ ok: boolean; stoppedCount: number }>;
+  onActionProgress?: (callback: (progress: ActionLiveProgress) => void) => () => void;
   getActionHistory?: () => Promise<ActionHistoryEntry[]>;
   clearActionHistory?: () => Promise<{ ok: boolean }>;
   onActionHistoryUpdate?: (callback: (entries: ActionHistoryEntry[]) => void) => () => void;
+  alarmCreate?: (input: {
+    title: string;
+    time: string;
+    recurrence?: 'once' | 'daily' | 'weekdays';
+    date?: string;
+  }) => Promise<{ ok: boolean; alarm?: AlarmItem; message?: string; error?: string }>;
+  alarmList?: () => Promise<{ ok: boolean; alarms: AlarmItem[]; error?: string }>;
+  alarmDelete?: (query: string) => Promise<{ ok: boolean; deletedCount?: number; message?: string; error?: string }>;
+  devSelectProjectFolder?: () => Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    name?: string;
+    path?: string;
+    files?: DevProjectFileEntry[];
+    error?: string;
+  }>;
+  devListProjectFiles?: (projectRoot: string) => Promise<{
+    ok: boolean;
+    files: DevProjectFileEntry[];
+    error?: string;
+  }>;
+  devReadProjectFile?: (
+    projectRoot: string,
+    relPath: string
+  ) => Promise<{ ok: boolean; content?: string; error?: string }>;
+  devApplyProjectChanges?: (
+    projectRoot: string,
+    changes: Array<{ path: string; action: 'create' | 'edit' | 'delete'; content?: string }>
+  ) => Promise<{ ok: boolean; results: DevFileChange[]; error?: string }>;
+  devDownloadProjectZip?: (
+    projectRoot: string,
+    projectName?: string
+  ) => Promise<{ ok: boolean; cancelled?: boolean; savedPath?: string; fileCount?: number; error?: string }>;
+  devCheckRuntimes?: () => Promise<DevRuntimesStatus>;
+  devPlanRun?: (input: {
+    projectRoot: string;
+    runtime: DevRuntimeKind;
+    mode: DevRunMode;
+    entryFile?: string;
+    packages?: string[];
+  }) => Promise<DevRunPlan>;
+  devStartRun?: (confirmationId: string) => Promise<{
+    ok: boolean;
+    runId?: string;
+    missingRuntime?: boolean;
+    error?: string;
+  }>;
+  devCancelRunPlan?: (confirmationId: string) => Promise<{ ok: boolean }>;
+  devStopRun?: () => Promise<{ ok: boolean; stopped: boolean }>;
+  onDevRunEvent?: (callback: (event: DevRunEvent) => void) => () => void;
+  devCompileProject?: (
+    projectRoot: string,
+    options?: { confirmUnknownPackages?: boolean }
+  ) => Promise<DevCompileResult>;
+  devStartPreviewServer?: (projectRoot: string) => Promise<{
+    ok: boolean;
+    url?: string;
+    port?: number;
+    mode?: 'dist' | 'static';
+    error?: string;
+  }>;
+  devStopPreviewServer?: () => Promise<{ ok: boolean; stopped: boolean }>;
+  devGetPreviewServerStatus?: () => Promise<DevPreviewServerStatus>;
 }
 
 declare global {

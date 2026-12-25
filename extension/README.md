@@ -1,25 +1,21 @@
-# Vortex Code Bridge v1.2.0
+# Vortex Code Bridge v1.3.0
 
 Extensão oficial para **Opera GX**, **Google Chrome**, **Microsoft Edge** e **Brave** que conecta o navegador ao aplicativo desktop **Vortex Code**.
 
-## Como instalar
+## Como instalar ou atualizar para v1.3.0
 
-### Opera GX
-1. Use esta pasta `extension/` (ou extraia o ZIP baixado dentro de **Configurações → Extensão**).
-2. Abra `opera://extensions`.
-3. Ative o **Modo do desenvolvedor** no canto superior direito.
-4. Clique em **Carregar sem compactação** e selecione a pasta `extension/`.
-
-### Chrome / Edge / Brave
-1. Use esta pasta `extension/` (ou extraia o ZIP baixado no app).
-2. Abra `chrome://extensions`, `edge://extensions` ou `brave://extensions`.
+1. Baixe e extraia o ZIP em **Configurações → Extensão** (ou use a pasta `extension/` deste repositório).
+2. Abra `opera://extensions` (Opera GX), `chrome://extensions` (Chrome), `edge://extensions` (Edge) ou `brave://extensions` (Brave).
 3. Ative o **Modo do desenvolvedor**.
-4. Clique em **Carregar sem compactação** e selecione a pasta `extension/`.
+4. Se for a primeira instalação, clique em **Carregar sem compactação** e selecione a pasta `extension/`.
+5. Se já tinha a versão 1.2.0 instalada, clique no ícone de **Recarregar** (seta circular) no card da extensão.
 
-Quando o **Vortex Code** estiver aberto no Windows, o popup da extensão mostrará:
-**"Conectado com o Vortex Code!"** (verde).
+Quando o **Vortex Code** estiver aberto no Windows, o popup mostrará **"Conectado com o Vortex Code!"**.
 
-## Recursos da versão 1.2.0
-- Busca e seleciona automaticamente o primeiro vídeo adequado no YouTube (ignorando anúncios e Shorts).
-- Inicia a reprodução e confirma no player `<video>` se começou a tocar antes de responder ao Vortex Code.
-- Controle de mídia (play/pause), rolagem e abertura/fechamento de abas.
+## Novidades da versão 1.3.0
+- **Aba dedicada de música**: guarda o ID da aba e reutiliza sempre a mesma (sem mexer nas suas abas pessoais e sem jogar o navegador para a frente sem necessidade).
+- **Spotify Web completo**: pesquisa a faixa exata em `open.spotify.com`, clica no play do resultado correto, confirma que está tocando e avisa se não estiver logado.
+- **Fallback na mesma aba**: se o Spotify Web falhar, toca no YouTube reutilizando a mesma aba para não tocar dois áudios ao mesmo tempo.
+- **Controles rápidos**: pausar, continuar, próxima, anterior, aumentar/diminuir volume, mutar, repetir, voltar do começo e saber qual música está tocando.
+- **Detecção da página e tempo por etapa**: troca esperas fixas por detecção real do DOM, limite de 10s por etapa e no máximo 1 nova tentativa.
+- **Reconexão contínua**: keep-alive com `chrome.alarms` e aviso de versão no aplicativo desktop.

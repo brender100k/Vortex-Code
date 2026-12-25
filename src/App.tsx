@@ -5,26 +5,42 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Code2,
   Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FileCode2,
   FileText,
+  FolderOpen,
+  FolderPlus,
   Globe,
   History,
+  Images,
   Loader2,
   Lock,
   LogOut,
   Menu,
+  MessageSquare,
   Mic,
   MicOff,
   Monitor,
+  MoreHorizontal,
   MousePointer2,
+  PackageCheck,
   Paperclip,
+  Pencil,
   Phone,
+  Pin,
+  PinOff,
   Plus,
   Puzzle,
+  RotateCcw,
   Send,
   Settings,
   Shield,
   ShieldAlert,
+  Sparkles,
   Square,
   Trash2,
   Volume2,
@@ -63,10 +79,13 @@ import {
   stopSpeaking,
   unlockAudioOutput,
 } from './lib/speech';
+import type { LiveToolCallItem } from './lib/liveVoice';
 import {
   ACTION_LABELS,
   ADMIN_EMAIL,
+  EXTENSION_VERSION,
   type ActionHistoryEntry,
+  type ActionLiveProgress,
   type ActionSourceMeta,
   type ApiKeyProviderId,
   type ApiKeyRecord,
@@ -74,16 +93,64 @@ import {
   type ChatMessage,
   type Conversation,
   type DesktopExecutorActionType,
+  type DevCompileResult,
+  type DevFileChange,
+  type DevPreviewServerStatus,
+  type DevProgressItem,
+  type DevProjectCardData,
+  type DevProjectFileEntry,
+  type DevProjectInfo,
+  type DevRunPlan,
+  type DevRunState,
+  type DevRuntimeKind,
+  type MusicControlAction,
+  type MusicPlatform,
+  type MusicState,
   type PermissionRule,
   type ProviderModelItem,
   type ProviderVoiceItem,
   type SystemConfig,
   type UserProfile,
   type VortexAction,
+  type WorkspaceMode,
 } from './types/vortex';
+import {
+  extractMusicSuggestionFromText,
+  formatMusicControlReply,
+  formatTimingsSummary,
+  isSimpleActionPrompt,
+  parseInstantMusicCommand,
+} from './lib/musicCommands';
+import {
+  detectTextLanguage,
+  getSavedLanguage,
+  getSpeechLocale,
+  getTranslations,
+  isTrivialChatMessage,
+  saveLanguage,
+  type AppLanguage,
+} from './lib/i18n';
+import {
+  buildIsolatedPreviewBundle,
+  computeUnifiedDiff,
+  downloadVirtualProjectZip,
+  normalizeSafeRelativePath,
+  parseDevFileBlocks,
+  pickStrongestModelForDev,
+  stripCodeBlocksForDevChat,
+} from './lib/devFiles';
 import { ActionHistoryModal } from './components/ActionHistoryModal';
 import { AudioRecorderBar } from './components/AudioRecorderBar';
 import { AuthScreen, VortexLogoMark } from './components/AuthScreen';
+import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
+import { CreateProjectModal } from './components/CreateProjectModal';
+import { DevPreviewModal } from './components/DevPreviewModal';
+import { DevProjectPanel } from './components/DevProjectPanel';
+import {
+  ConfirmRunModal,
+  InstallPackagesModal,
+  MissingRuntimeModal,
+} from './components/DevRunModals';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FloatingPanel } from './components/FloatingPanel';
 import { MessageContent } from './components/MessageContent';
@@ -110,13 +177,6 @@ const DEFAULT_PROFILE: UserProfile = {
   cursorId: 'default',
   cursorOnWindows: false,
 };
-
-const QUICK_SUGGESTIONS = [
-  'Abra o Spotify e toque música para programar',
-  'O que está acontecendo na minha tela agora?',
-  'Escreva um script PowerShell para limpar arquivos temporários',
-  'Abra o YouTube e procure lofi hip hop',
-];
 
 function VortexWorkspace() {
   const [authReady, setAuthReady] = useState(false);
@@ -157,8 +217,24 @@ function VortexWorkspace() {
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [callLiveStatus, setCallLiveStatus] = useState('');
   const [lastSpokenReply, setLastSpokenReply] = useState('');
+  const [voiceCallError, setVoiceCallError] = useState('');
   const [expandedThoughtIds, setExpandedThoughtIds] = useState<Record<string, boolean>>({});
   const [extensionConnected, setExtensionConnected] = useState(false);
+  const [extensionConnectedVersion, setExtensionConnectedVersion] = useState<string>('');
+  const [extensionNeedsReload, setExtensionNeedsReload] = useState(false);
+  const [preferredMusicPlatform, setPreferredMusicPlatform] = useState<MusicPlatform>(() => {
+    try {
+      const saved = window.localStorage.getItem('vortex_preferred_music_platform');
+      return saved === 'youtube' ? 'youtube' : 'spotify';
+    } catch {
+      return 'spotify';
+    }
+  });
+  const [currentMusicState, setCurrentMusicState] = useState<MusicState | null>(null);
+  const [musicStatusLabel, setMusicStatusLabel] = useState<'' | 'Procurando...' | 'Tocando'>('');
+  const [language, setLanguage] = useState<AppLanguage>(() => getSavedLanguage());
+  const t = getTranslations(language);
+  const [activeModelRuntime, setActiveModelRuntime] = useState<string>('');
   const [desktopAiStudioStatus, setDesktopAiStudioStatus] = useState<{
     hasKey: boolean;
     verified: boolean;
@@ -177,6 +253,58 @@ function VortexWorkspace() {
   const [actionHistoryOpen, setActionHistoryOpen] = useState(false);
   const [actionHistory, setActionHistory] = useState<ActionHistoryEntry[]>([]);
   const [runningActionId, setRunningActionId] = useState<string | null>(null);
+  const [actionLiveProgress, setActionLiveProgress] = useState<ActionLiveProgress | null>(null);
+
+  // Chat / Dev tabs, + menu, conversation menu, and Dev project workspace
+  const [activeTab, setActiveTab] = useState<WorkspaceMode>('chat');
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [openConvMenuId, setOpenConvMenuId] = useState<string | null>(null);
+  const [renamingConvId, setRenamingConvId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [deleteConfirmConv, setDeleteConfirmConv] = useState<Conversation | null>(null);
+  const [createProjectModalOpen, setCreateProjectModalOpen] = useState(false);
+
+  const [devProject, setDevProject] = useState<DevProjectInfo | null>(null);
+  const [devSelectedPath, setDevSelectedPath] = useState<string | null>(null);
+  const [devSelectedContent, setDevSelectedContent] = useState('');
+  const [devSelectedLoading, setDevSelectedLoading] = useState(false);
+  const [devViewMode, setDevViewMode] = useState<'diff' | 'code'>('diff');
+  const [devLatestChanges, setDevLatestChanges] = useState<Record<string, DevFileChange>>({});
+  const [devPanelOpen, setDevPanelOpen] = useState(false);
+  const [devZipLoading, setDevZipLoading] = useState(false);
+  const [devPreviewOpen, setDevPreviewOpen] = useState(false);
+  const [devPreviewHtml, setDevPreviewHtml] = useState('');
+  const [devPreviewCompiling, setDevPreviewCompiling] = useState(false);
+  const [devPreviewError, setDevPreviewError] = useState('');
+  const [devPreviewMissingNode, setDevPreviewMissingNode] = useState(false);
+  const [devPreviewUnknownPackages, setDevPreviewUnknownPackages] = useState<string[]>([]);
+  const [devPreviewDesktopShot, setDevPreviewDesktopShot] = useState('');
+  const [devPreviewMobileShot, setDevPreviewMobileShot] = useState('');
+  const [devPreviewServerStatus, setDevPreviewServerStatus] = useState<DevPreviewServerStatus>({
+    running: false,
+    url: '',
+    port: 0,
+    projectRoot: '',
+  });
+  const [devPreviewServerLoading, setDevPreviewServerLoading] = useState(false);
+  const [devRunState, setDevRunState] = useState<DevRunState>({
+    status: 'idle',
+    runId: null,
+    runtime: null,
+    mode: null,
+    commandDisplay: '',
+    entryFile: '',
+    logs: [],
+    exitCode: null,
+    durationMs: null,
+    missingRuntime: null,
+    errorText: '',
+  });
+  const [devRunPlan, setDevRunPlan] = useState<DevRunPlan | null>(null);
+  const [devInstallModalOpen, setDevInstallModalOpen] = useState(false);
+  const [devInstallDefaultRuntime, setDevInstallDefaultRuntime] = useState<DevRuntimeKind>('python');
+  const [devMissingRuntime, setDevMissingRuntime] = useState<DevRuntimeKind | null>(null);
+  const [devCheckingRuntime, setDevCheckingRuntime] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -191,6 +319,75 @@ function VortexWorkspace() {
   const activeConvIdRef = useRef<string | null>(null);
   const skipNextLoadConvIdRef = useRef<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const lastMusicSuggestionRef = useRef('');
+  const currentMusicStateRef = useRef<MusicState | null>(null);
+  const activeTabRef = useRef<WorkspaceMode>('chat');
+  const devProjectRef = useRef<DevProjectInfo | null>(null);
+  const webVirtualFilesRef = useRef<Record<string, string>>({});
+  const lastTabConvIdRef = useRef<{ chat: string | null; dev: string | null }>({
+    chat: null,
+    dev: null,
+  });
+  const plusMenuRef = useRef<HTMLDivElement>(null);
+  const devRunOutputRef = useRef('');
+  const devRunMetaRef = useRef<{
+    runId: string | null;
+    runtime: DevRuntimeKind | null;
+    mode: 'run' | 'install' | null;
+    commandDisplay: string;
+    entryFile: string;
+    autoFixSent: boolean;
+  }>({
+    runId: null,
+    runtime: null,
+    mode: null,
+    commandDisplay: '',
+    entryFile: '',
+    autoFixSent: false,
+  });
+  const sendMessageCoreRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const devRefreshFilesRef = useRef<(() => Promise<void>) | null>(null);
+  const devAutoFixAttemptRef = useRef(0);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    devProjectRef.current = devProject;
+  }, [devProject]);
+
+  useEffect(() => {
+    const onGlobalClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (plusMenuRef.current && target && !plusMenuRef.current.contains(target)) {
+        setPlusMenuOpen(false);
+      }
+      if (target && !target.closest('[data-conv-menu-root]')) {
+        setOpenConvMenuId(null);
+      }
+    };
+    document.addEventListener('mousedown', onGlobalClick);
+    return () => document.removeEventListener('mousedown', onGlobalClick);
+  }, []);
+
+  useEffect(() => {
+    currentMusicStateRef.current = currentMusicState;
+  }, [currentMusicState]);
+
+  const handleChangeLanguage = useCallback((nextLang: AppLanguage) => {
+    setLanguage(nextLang);
+    saveLanguage(nextLang);
+  }, []);
+
+  const handleChangePreferredMusicPlatform = useCallback((platform: MusicPlatform) => {
+    setPreferredMusicPlatform(platform);
+    try {
+      window.localStorage.setItem('vortex_preferred_music_platform', platform);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     aiCallMutedRef.current = aiCallMuted;
@@ -296,7 +493,11 @@ function VortexWorkspace() {
     if (!desktop?.isDesktop) return;
     desktop
       .getExtensionStatus()
-      .then((s) => setExtensionConnected(Boolean(s.connected)))
+      .then((s) => {
+        setExtensionConnected(Boolean(s.connected));
+        setExtensionConnectedVersion(s.connectedVersion || '');
+        setExtensionNeedsReload(Boolean(s.needsReload));
+      })
       .catch(() => {});
   }, []);
 
@@ -304,9 +505,22 @@ function VortexWorkspace() {
     const desktop = window.vortexDesktop;
     if (!desktop?.isDesktop) return;
     checkExtensionStatus();
+    if (desktop.getMusicState) {
+      desktop
+        .getMusicState()
+        .then((st) => {
+          if (st) {
+            setCurrentMusicState(st);
+            setMusicStatusLabel(st.playing ? 'Tocando' : '');
+          }
+        })
+        .catch(() => {});
+    }
     const timer = window.setInterval(checkExtensionStatus, 3000);
     const unsub = desktop.onExtensionStatusChange?.((status) => {
       setExtensionConnected(Boolean(status.connected));
+      setExtensionConnectedVersion(status.connectedVersion || '');
+      setExtensionNeedsReload(Boolean(status.needsReload));
     });
     return () => {
       window.clearInterval(timer);
@@ -328,12 +542,20 @@ function VortexWorkspace() {
         })
         .catch(() => {});
     }
-    if (desktop.onActionHistoryUpdate) {
-      return desktop.onActionHistoryUpdate((list) => {
-        if (Array.isArray(list)) setActionHistory(list);
-      });
-    }
-    return undefined;
+    const unsubHist = desktop.onActionHistoryUpdate?.((list) => {
+      if (Array.isArray(list)) setActionHistory(list);
+    });
+    const unsubProg = desktop.onActionProgress?.((prog) => {
+      if (prog.status === 'done') {
+        setActionLiveProgress(null);
+      } else {
+        setActionLiveProgress(prog);
+      }
+    });
+    return () => {
+      unsubHist?.();
+      unsubProg?.();
+    };
   }, [user]);
 
   const refreshDesktopAiStudioStatus = useCallback(async () => {
@@ -686,6 +908,20 @@ function VortexWorkspace() {
         payload: action.payload.trim(),
       };
     }
+    if (action.type === 'alarm_create' || action.type === 'alarm_list' || action.type === 'alarm_delete') {
+      return {
+        ...action,
+        type: action.type,
+        title:
+          action.title ||
+          (action.type === 'alarm_create'
+            ? 'Criar alarme no Agendador de Tarefas'
+            : action.type === 'alarm_list'
+              ? 'Listar alarmes do Agendador de Tarefas'
+              : 'Apagar alarme do Agendador de Tarefas'),
+        payload: action.payload.trim(),
+      };
+    }
     return null;
   }, []);
 
@@ -726,8 +962,13 @@ function VortexWorkspace() {
         error?: string;
         exitCode?: number | null;
         durationMs?: number;
+        verifiedInstalled?: boolean;
+        openedApp?: boolean;
+        openedAppDetail?: string;
+        uacDenied?: boolean;
       },
-      fallbackSummary: string
+      fallbackSummary: string,
+      retryOptions?: { allowRetryAction?: boolean; attempt?: number }
     ) => {
       if (!user) return;
       const tempId = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -746,8 +987,14 @@ function VortexWorkspace() {
         actionTitle: '',
         actionPayload: '',
         streaming: true,
-        liveStatus: 'Reportando resultado para a IA...',
-        activityLog: ['Reportando resultado para a IA...'],
+        liveStatus: retryOptions?.allowRetryAction
+          ? `Analisando falha (tentativa ${retryOptions.attempt || 1}/3)...`
+          : 'Reportando resultado para a IA...',
+        activityLog: [
+          retryOptions?.allowRetryAction
+            ? `Analisando falha (tentativa ${retryOptions.attempt || 1}/3)...`
+            : 'Reportando resultado para a IA...',
+        ],
       };
       setMessages((prev) => [...prev, placeholder]);
 
@@ -755,7 +1002,16 @@ function VortexWorkspace() {
         '[RESULTADO DA EXECUÇÃO NO PC]',
         `Ação: ${feedbackData.action.type}`,
         `Alvo/Comando: ${feedbackData.action.payload}`,
+        feedbackData.action.installTarget ? `Programa alvo: ${feedbackData.action.installTarget}` : '',
+        retryOptions?.attempt ? `Tentativa executada: ${retryOptions.attempt} de 3` : '',
         `Status: ${feedbackData.statusLabel}`,
+        feedbackData.verifiedInstalled ? 'Verificação pós-instalação: CONFIRMADA no Windows.' : '',
+        feedbackData.openedApp
+          ? `Abertura automática do programa: ABERTO com sucesso (${feedbackData.openedAppDetail || feedbackData.action.installTarget || 'ok'}).`
+          : feedbackData.verifiedInstalled
+            ? `Abertura automática: não foi possível abrir automaticamente (${feedbackData.openedAppDetail || 'abra pelo Menu Iniciar'}).`
+            : '',
+        feedbackData.uacDenied ? 'Aviso UAC: O usuário recusou a elevação de Administrador no prompt do Windows.' : '',
         feedbackData.exitCode !== undefined && feedbackData.exitCode !== null
           ? `Código de saída: ${feedbackData.exitCode}`
           : '',
@@ -769,6 +1025,7 @@ function VortexWorkspace() {
         .join('\n');
 
       let finalText = '';
+      let retryAction: VortexAction | null = null;
       try {
         const activeKey =
           profile.activeProvider === 'free_gemini'
@@ -790,6 +1047,8 @@ function VortexWorkspace() {
             apiKey: activeKey,
             voiceMode: false,
             isActionFeedback: true,
+            allowRetryAction: Boolean(retryOptions?.allowRetryAction),
+            installRetryAttempt: retryOptions?.attempt || 0,
             messages: [...recent, { role: 'user', content: reportText }],
           }),
         });
@@ -821,8 +1080,13 @@ function VortexWorkspace() {
                   setMessages((prev) =>
                     prev.map((m) => (m.id === tempId ? { ...m, content: clean } : m))
                   );
-                } else if (evName === 'done' && typeof payload.text === 'string' && payload.text.trim()) {
-                  finalText = payload.text;
+                } else if (evName === 'done') {
+                  if (typeof payload.text === 'string' && payload.text.trim()) {
+                    finalText = payload.text;
+                  }
+                  if (retryOptions?.allowRetryAction && payload.action && typeof payload.action === 'object') {
+                    retryAction = payload.action as VortexAction;
+                  }
                 }
               } catch {
                 // ignore malformed SSE block
@@ -836,15 +1100,60 @@ function VortexWorkspace() {
         if (streamAbortRef.current === controller) streamAbortRef.current = null;
       }
 
+      const normRetry = retryAction ? normalizeExecutorActionClient(retryAction) : null;
+      const validRetryCmd =
+        Boolean(retryOptions?.allowRetryAction) && normRetry && normRetry.type === 'run_command'
+          ? {
+              ...normRetry,
+              installTarget: normRetry.installTarget || feedbackData.action.installTarget,
+              attempt: (retryOptions?.attempt || 1) + 1,
+              maxAttempts: 3,
+            }
+          : null;
+
       const contentToSave = stripLiveStreamingTokens(finalText) || fallbackSummary;
       const savedMsg = await appendMessage(user.uid, convId, {
         role: 'assistant',
         content: contentToSave,
-        actionStatus: 'none',
+        actionStatus: validRetryCmd ? 'pending' : 'none',
+        action: validRetryCmd,
       });
       setMessages((prev) => prev.map((m) => (m.id === tempId ? savedMsg : m)));
+
+      // Any new retry install command ALWAYS asks for explicit new user confirmation
+      if (validRetryCmd && window.vortexDesktop?.isDesktop) {
+        const prep = window.vortexDesktop.prepareAction
+          ? await window.vortexDesktop.prepareAction({ action: validRetryCmd })
+          : { ok: true, confirmationId: undefined, blocked: false, error: undefined, safety: undefined };
+        if (!prep.ok && prep.blocked) {
+          await updateMessageActionStatus(user.uid, convId, savedMsg.id, 'blocked');
+          setMessages((prev) =>
+            prev.map((m) => (m.id === savedMsg.id ? { ...m, actionStatus: 'blocked' } : m))
+          );
+          const blockedMsg = await appendMessage(user.uid, convId, {
+            role: 'assistant',
+            content: prep.error || 'Comando alternativo bloqueado pela política de segurança.',
+            actionStatus: 'none',
+          });
+          setMessages((prev) => [...prev, blockedMsg]);
+        } else {
+          setPendingPermission({
+            action: { ...validRetryCmd, ...(prep.safety ? { safety: prep.safety } : {}) },
+            convId,
+            messageId: savedMsg.id,
+            confirmationId: prep.confirmationId,
+          });
+        }
+      }
     },
-    [apiKeys, profile.activeModel, profile.activeProvider, stripLiveStreamingTokens, user]
+    [
+      apiKeys,
+      normalizeExecutorActionClient,
+      profile.activeModel,
+      profile.activeProvider,
+      stripLiveStreamingTokens,
+      user,
+    ]
   );
 
   const runExecutorDesktopAction = useCallback(
@@ -866,7 +1175,9 @@ function VortexWorkspace() {
                 ? 'Desligar o PC funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.'
                 : action.type === 'restart'
                   ? 'Reiniciar o PC funciona somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.'
-                  : 'Comandos PowerShell rodam somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.';
+                  : action.type === 'alarm_create' || action.type === 'alarm_list' || action.type === 'alarm_delete'
+                    ? 'Alarmes pelo Agendador de Tarefas funcionam somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.'
+                    : 'Comandos PowerShell rodam somente no aplicativo desktop Vortex Code para Windows (.exe), senhor.';
         await updateMessageActionStatus(user.uid, convId, messageId, 'blocked');
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'blocked' } : m))
@@ -880,11 +1191,23 @@ function VortexWorkspace() {
         return;
       }
 
-      await updateMessageActionStatus(user.uid, convId, messageId, 'running');
+      if (convId && messageId && !messageId.startsWith('local-')) {
+        await updateMessageActionStatus(user.uid, convId, messageId, 'running');
+      }
       setMessages((prev) =>
         prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'running' } : m))
       );
       setRunningActionId(options.confirmationId || 'pending');
+      if (action.type === 'run_command') {
+        setActionLiveProgress({
+          id: options.confirmationId || 'pending',
+          title: action.title,
+          outputTail: action.requiresUac || action.safety?.needsUac ? 'Aguardando aviso UAC do Windows...' : 'Iniciando comando...',
+          elapsedMs: 0,
+          status: 'running',
+          requiresUac: Boolean(action.requiresUac || action.safety?.needsUac),
+        });
+      }
 
       try {
         const execRes = await desktop.executeAction({
@@ -915,14 +1238,29 @@ function VortexWorkspace() {
               ? 'sucesso'
               : 'erro';
 
+        const attempt = action.attempt || 1;
+        const isInstallCmd =
+          action.type === 'run_command' &&
+          (Boolean(action.installTarget) ||
+            /(winget\s+install|msiexec|choco\s+install|scoop\s+install)/i.test(action.payload));
+        const shouldRetryInstall =
+          isInstallCmd &&
+          !execRes.ok &&
+          !execRes.stopped &&
+          !execRes.blocked &&
+          !execRes.uacDenied &&
+          attempt < 3;
+
         const fallbackSummary = execRes.blocked
           ? execRes.error || 'Ação bloqueada por segurança, senhor.'
           : execRes.stopped
             ? 'Execução interrompida conforme solicitado, senhor.'
             : execRes.ok
-              ? execRes.output
-                ? `Ação concluída com sucesso, senhor.\n\n\`\`\`text\n${execRes.output.slice(0, 3000)}\n\`\`\``
-                : `Ação **${action.title}** concluída com sucesso, senhor.`
+              ? execRes.openedApp
+                ? `Instalação confirmada e programa aberto no Windows, senhor.`
+                : execRes.output
+                  ? `Ação concluída com sucesso, senhor.\n\n\`\`\`text\n${execRes.output.slice(0, 3000)}\n\`\`\``
+                  : `Ação **${action.title}** concluída com sucesso, senhor.`
               : `A ação **${action.title}** falhou: ${execRes.error || 'erro desconhecido'}.`;
 
         await sendActionFeedbackToAi(
@@ -935,8 +1273,13 @@ function VortexWorkspace() {
             error: execRes.error,
             exitCode: execRes.exitCode,
             durationMs: execRes.durationMs,
+            verifiedInstalled: execRes.verifiedInstalled,
+            openedApp: execRes.openedApp,
+            openedAppDetail: execRes.openedAppDetail,
+            uacDenied: execRes.uacDenied,
           },
-          fallbackSummary
+          fallbackSummary,
+          shouldRetryInstall ? { allowRetryAction: true, attempt } : undefined
         );
       } catch (err) {
         const errText = err instanceof Error ? err.message : 'Erro ao executar ação no PC.';
@@ -952,6 +1295,7 @@ function VortexWorkspace() {
         setMessages((prev) => [...prev, failMsg]);
       } finally {
         setRunningActionId(null);
+        setActionLiveProgress(null);
       }
     },
     [sendActionFeedbackToAi, user]
@@ -973,10 +1317,18 @@ function VortexWorkspace() {
         // ignore
       }
     }
+    if (desktop?.isDesktop && desktop.devStopRun && devRunState.status === 'running') {
+      try {
+        const res = await desktop.devStopRun();
+        if (res.stopped) didStop = true;
+      } catch {
+        // ignore
+      }
+    }
     if (didStop) {
       showToast('Execução interrompida, senhor.');
     }
-  }, [runningActionId, showToast]);
+  }, [runningActionId, devRunState.status, showToast]);
 
   const handleStopSingleAction = useCallback(
     async (actionId: string) => {
@@ -1010,46 +1362,92 @@ function VortexWorkspace() {
       statusTag: 'allowed_once' | 'allowed_always'
     ) => {
       if (!user) return;
-      if (action.type === 'spotify_play' || action.type === 'youtube_play') {
+      const isMusicAct =
+        action.type === 'spotify_play' ||
+        action.type === 'youtube_play' ||
+        action.type === 'music_control';
+      const effectiveAction: VortexAction =
+        action.type === 'spotify_play' && preferredMusicPlatform === 'youtube'
+          ? { ...action, type: 'youtube_play' }
+          : action;
+
+      if (isMusicAct) {
+        setMusicStatusLabel('Procurando...');
         await updateMessageActionStatus(user.uid, convId, messageId, 'running');
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'running' } : m))
         );
       }
-      const result = await executeVortexAction(action);
+
+      const t0 = Date.now();
+      const result = await executeVortexAction(effectiveAction);
+      const elapsedMs = Date.now() - t0;
+
+      if (isMusicAct) {
+        if (result.ok && result.playing) {
+          setMusicStatusLabel('Tocando');
+          if (result.title) {
+            setCurrentMusicState({
+              title: result.title,
+              artist: result.artist,
+              source: result.source || 'none',
+              playing: true,
+              updatedAt: Date.now(),
+            });
+          }
+        } else if (result.playing === false) {
+          setMusicStatusLabel('');
+        } else if (!result.ok) {
+          setMusicStatusLabel('');
+        }
+      }
+
       if (result.ok && result.fallbackFrom === 'spotify' && result.source === 'youtube') {
-        showToast('Spotify não conseguiu dar play — tocando no YouTube pela extensão.');
+        showToast('Spotify indisponível — tocando no YouTube na mesma aba.');
       } else if (
         !result.ok &&
-        (action.type === 'spotify_play' || action.type === 'youtube_play') &&
+        isMusicAct &&
         /extens[aã]o|conectad/i.test(result.summary)
       ) {
-        showToast('Extensão desconectada. Abra Configurações → Extensão para instalar.', 'error');
+        showToast(`Extensão desconectada. Abra Configurações → Extensão (v${EXTENSION_VERSION}).`, 'error');
       }
+
       const finalStatus = result.ok ? 'executed' : 'failed';
       await updateMessageActionStatus(user.uid, convId, messageId, finalStatus);
       setMessages((prev) =>
         prev.map((m) => (m.id === messageId ? { ...m, actionStatus: finalStatus } : m))
       );
 
-      await sendActionFeedbackToAi(
-        convId,
-        {
-          action,
-          statusLabel: result.ok ? 'sucesso' : 'erro',
-          ok: result.ok,
-          output: result.ok ? result.summary : '',
-          error: result.ok ? '' : result.summary,
-        },
-        result.summary
-      );
+      // Single model call for simple music actions (#34): show concise factual result directly!
+      if (isMusicAct) {
+        const timingLog = [...formatTimingsSummary(result.timings), `Total ação: ${elapsedMs}ms`];
+        const saved = await appendMessage(user.uid, convId, {
+          role: 'assistant',
+          content: result.summary,
+          actionStatus: 'none',
+        });
+        setMessages((prev) => [...prev, { ...saved, activityLog: timingLog }]);
+      } else {
+        await sendActionFeedbackToAi(
+          convId,
+          {
+            action: effectiveAction,
+            statusLabel: result.ok ? 'sucesso' : 'erro',
+            ok: result.ok,
+            output: result.ok ? result.summary : '',
+            error: result.ok ? '' : result.summary,
+            durationMs: elapsedMs,
+          },
+          result.summary
+        );
+      }
 
       if (statusTag === 'allowed_always') {
-        showToast(`"${action.title}" salvo como Permitir para sempre.`);
+        showToast(`"${effectiveAction.title}" salvo como Permitir para sempre.`);
       }
       return result;
     },
-    [sendActionFeedbackToAi, showToast, user]
+    [preferredMusicPlatform, sendActionFeedbackToAi, showToast, user]
   );
 
   const handlePermissionDecision = useCallback(
@@ -1065,7 +1463,9 @@ function VortexWorkspace() {
         if (confirmationId && window.vortexDesktop?.cancelPendingAction) {
           await window.vortexDesktop.cancelPendingAction(confirmationId, cancelReason);
         }
-        await updateMessageActionStatus(user.uid, convId, messageId, 'denied');
+        if (convId && messageId && !messageId.startsWith('local-')) {
+          await updateMessageActionStatus(user.uid, convId, messageId, 'denied');
+        }
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, actionStatus: 'denied' } : m))
         );
@@ -1145,15 +1545,27 @@ function VortexWorkspace() {
         setInput('');
         setAttachment(null);
       }
-      setCallLiveStatus(isVoiceMode ? 'Processando fala rapidamente...' : 'Analisando o pedido...');
-      if (isVoiceMode) setLastSpokenReply('');
+      const isTrivialInput = !currentAttachment && isTrivialChatMessage(text);
+      setCallLiveStatus(isTrivialInput ? '' : isVoiceMode ? t.statusThinkingFast : t.thinking);
+      if (isVoiceMode) {
+        setLastSpokenReply('');
+        setVoiceCallError('');
+      }
 
       const tempUserId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const tempAssistantId = `stream_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let timedOutByClient = false;
+      let responseTimeoutId: number | null = null;
+      const clearResponseTimeout = () => {
+        if (responseTimeoutId !== null) {
+          window.clearTimeout(responseTimeoutId);
+          responseTimeoutId = null;
+        }
+      };
 
       try {
-        // If Live Screen Share (green camera) is active and model supports vision, grab the live frame automatically!
-        if (!currentAttachment && liveScreenRef.current && profile.activeModelHasVision) {
+        // NEVER grab live screen for trivial greetings ("oi", "hello", etc.)!
+        if (!isTrivialInput && !currentAttachment && liveScreenRef.current && profile.activeModelHasVision) {
           const liveFrame = await grabLiveScreenFrame();
           if (liveFrame.ok && liveFrame.base64) {
             currentAttachment = {
@@ -1173,6 +1585,142 @@ function VortexWorkspace() {
         const userText =
           text || `Analise o anexo "${currentAttachment?.name || 'arquivo'}", senhor.`;
 
+        const isDevMode = activeTabRef.current === 'dev' && !isVoiceMode;
+
+        // ZERO-LLM fast path (#32): pause, resume, next, prev, volume, mute, repeat, restart, now_playing, "essa aí"
+        const instantCmd =
+          !isDevMode && !currentAttachment && window.vortexDesktop?.isDesktop
+            ? parseInstantMusicCommand(userText, lastMusicSuggestionRef.current)
+            : null;
+
+        if (instantCmd) {
+          const tFast = Date.now();
+          let convIdFast = activeConvIdRef.current;
+          if (!convIdFast) {
+            const created = await createConversation(
+              user.uid,
+              userText.slice(0, 48),
+              profile.activeProvider,
+              profile.activeModel,
+              { mode: 'chat' }
+            );
+            convIdFast = created.id;
+            skipNextLoadConvIdRef.current = convIdFast;
+            activeConvIdRef.current = convIdFast;
+            setConversations((prev) => [created, ...prev]);
+            setActiveConvId(convIdFast);
+          }
+
+          const savedUser = await appendMessage(user.uid, convIdFast, {
+            role: 'user',
+            content: userText,
+          });
+          const pendingPlaceholder: ChatMessage = {
+            id: tempAssistantId,
+            ownerId: user.uid,
+            role: 'assistant',
+            content: instantCmd.kind === 'play_suggestion' ? 'Procurando...' : '',
+            hasAttachment: false,
+            attachmentName: '',
+            actionStatus: 'none',
+            actionType: '',
+            actionTitle: '',
+            actionPayload: '',
+            streaming: true,
+            liveStatus: instantCmd.kind === 'play_suggestion' ? 'Procurando...' : 'Executando...',
+          };
+          messagesRef.current = [...messagesRef.current.filter((m) => !m.streaming), savedUser];
+          setMessages([...messagesRef.current, pendingPlaceholder]);
+
+          let replyText = '';
+          let stepLogs: string[] = [];
+
+          if (instantCmd.kind === 'control' && instantCmd.controlAction && window.vortexDesktop?.musicControl) {
+            const res = await window.vortexDesktop.musicControl(instantCmd.controlAction);
+            if (res.ok) {
+              const nextState: MusicState = {
+                title: res.title || currentMusicStateRef.current?.title || '',
+                artist: res.artist || currentMusicStateRef.current?.artist || '',
+                source: res.source || currentMusicStateRef.current?.source || 'none',
+                playing:
+                  typeof res.playing === 'boolean'
+                    ? res.playing
+                    : Boolean(currentMusicStateRef.current?.playing),
+                volume: res.volume ?? currentMusicStateRef.current?.volume,
+                muted: res.muted ?? currentMusicStateRef.current?.muted,
+                repeat: res.repeat ?? currentMusicStateRef.current?.repeat,
+                url: res.url || currentMusicStateRef.current?.url || '',
+                updatedAt: Date.now(),
+              };
+              setCurrentMusicState(nextState);
+              setMusicStatusLabel(nextState.playing ? 'Tocando' : '');
+            }
+            replyText = formatMusicControlReply(instantCmd.controlAction, res, currentMusicStateRef.current);
+            stepLogs = [...formatTimingsSummary(res.timings), `Sem modelo · ${Date.now() - tFast}ms`];
+          } else if (instantCmd.kind === 'play_suggestion' && instantCmd.query && window.vortexDesktop?.playMusic) {
+            setMusicStatusLabel('Procurando...');
+            const targetPlatform = instantCmd.platformOverride || preferredMusicPlatform;
+            const res = await window.vortexDesktop.playMusic({
+              platform: targetPlatform,
+              query: instantCmd.query,
+              newTab: instantCmd.newTab,
+            });
+            if (res.ok && res.confirmed) {
+              const title = res.title || instantCmd.query;
+              setCurrentMusicState({
+                title,
+                artist: res.artist,
+                source: res.source,
+                playing: true,
+                url: res.url,
+                updatedAt: Date.now(),
+              });
+              setMusicStatusLabel('Tocando');
+              replyText =
+                res.fallbackFrom === 'spotify'
+                  ? `Spotify indisponível (${res.spotifyReason || 'falha'}). Tocando **${title}** no YouTube (mesma aba).`
+                  : `Tocando **${title}** no ${res.source === 'spotify' ? 'Spotify Web' : 'YouTube'}.`;
+            } else {
+              setMusicStatusLabel('');
+              replyText = res.error || `Não consegui tocar "${instantCmd.query}".`;
+            }
+            stepLogs = [...formatTimingsSummary(res.timings), `Sem modelo · ${Date.now() - tFast}ms`];
+          }
+
+          const savedReply = await appendMessage(user.uid, convIdFast, {
+            role: 'assistant',
+            content: replyText,
+            actionStatus: 'none',
+          });
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId ? { ...savedReply, streaming: false, activityLog: stepLogs } : m
+            )
+          );
+          if (isVoiceMode && !aiCallMutedRef.current) {
+            setLastSpokenReply(replyText);
+            void speakText({
+              text: replyText,
+              provider: profile.voiceProvider,
+              apiKey:
+                profile.voiceProvider === 'browser'
+                  ? ''
+                  : apiKeys[profile.voiceProvider as ApiKeyProviderId]?.apiKey || '',
+              voiceId: profile.voiceId,
+              onStart: () => setIsAiSpeaking(true),
+              onAudioLevel: (lvl) => setAiAudioLevel(lvl),
+              onEnd: () => {
+                setIsAiSpeaking(false);
+                setAiAudioLevel(0);
+              },
+              onError: (msg) => setVoiceCallError(msg),
+              onVoiceFallbackToText: (reason) => setVoiceCallError(reason),
+            });
+          }
+          setCallLiveStatus('');
+          return;
+        }
+
         const optimisticUserMsg: ChatMessage = {
           id: tempUserId,
           ownerId: user.uid,
@@ -1190,10 +1738,18 @@ function VortexWorkspace() {
 
         const priorHistory = messagesRef.current.filter((m) => !m.streaming);
         const historySnapshot = [...priorHistory, optimisticUserMsg];
+        const trivialChat = !isDevMode && !currentAttachment && isTrivialChatMessage(userText);
+        const simpleAction = !isDevMode && !trivialChat && isSimpleActionPrompt(userText);
 
-        const initialStatus = isVoiceMode
-          ? 'Processando fala rapidamente...'
-          : 'Analisando o pedido do senhor...';
+        const initialStatus = trivialChat
+          ? ''
+          : isDevMode
+            ? 'Analisando projeto...'
+            : isVoiceMode
+              ? t.statusThinkingFast
+              : simpleAction
+                ? t.searchingStatus
+                : t.thinking;
 
         const placeholderMsg: ChatMessage = {
           id: tempAssistantId,
@@ -1208,7 +1764,7 @@ function VortexWorkspace() {
           actionPayload: '',
           streaming: true,
           liveStatus: initialStatus,
-          activityLog: [initialStatus],
+          activityLog: trivialChat ? [] : [initialStatus],
           thoughtSummary: '',
           sources: [],
         };
@@ -1222,21 +1778,79 @@ function VortexWorkspace() {
             ? apiKeys.gemini_voice?.apiKey || ''
             : apiKeys[profile.activeProvider as ApiKeyProviderId]?.apiKey || '';
 
-        // Persist conversation + user message in PARALLEL with starting the AI stream (huge speed boost!)
+        const currentDevProj = devProjectRef.current;
+
+        // Build compact Dev project context (file tree + small snippets of key/recent files)
+        let devProjectContext:
+          | {
+              name: string;
+              hasFolder: boolean;
+              files: string[];
+              snippets: Array<{ path: string; content: string }>;
+            }
+          | undefined;
+
+        if (isDevMode) {
+          const allFilePaths = (currentDevProj?.files || [])
+            .filter((f) => !f.isDirectory)
+            .map((f) => f.path);
+          const snippets: Array<{ path: string; content: string }> = [];
+          if (currentDevProj) {
+            const candidatePaths = Array.from(
+              new Set([
+                ...(devSelectedPath && allFilePaths.includes(devSelectedPath) ? [devSelectedPath] : []),
+                ...allFilePaths.filter((p) => !/\.(png|jpg|jpeg|webp|gif|ico|woff2?|ttf|zip|pdf|mp3|mp4)$/i.test(p)),
+              ])
+            ).slice(0, 4);
+
+            for (const p of candidatePaths) {
+              if (currentDevProj.isDesktopFolder && window.vortexDesktop?.devReadProjectFile) {
+                try {
+                  const rd = await window.vortexDesktop.devReadProjectFile(currentDevProj.path, p);
+                  if (rd.ok && typeof rd.content === 'string') {
+                    snippets.push({ path: p, content: rd.content.slice(0, 5000) });
+                  }
+                } catch {
+                  // skip unreadable snippet
+                }
+              } else if (!currentDevProj.isDesktopFolder && webVirtualFilesRef.current[p] !== undefined) {
+                snippets.push({ path: p, content: webVirtualFilesRef.current[p].slice(0, 5000) });
+              }
+            }
+          }
+          devProjectContext = {
+            name: currentDevProj?.name || '',
+            hasFolder: Boolean(currentDevProj),
+            files: allFilePaths.slice(0, 120),
+            snippets,
+          };
+        }
+
+        // Persist conversation + user message in PARALLEL with starting the AI stream
         const persistUserPromise = (async () => {
           let targetConvId = activeConvIdRef.current;
           if (!targetConvId) {
-            const title = (text || currentAttachment?.name || 'Nova conversa').slice(0, 48);
+            const title = (text || currentAttachment?.name || (isDevMode ? 'Novo projeto' : 'Nova conversa')).slice(0, 48);
             const created = await createConversation(
               user.uid,
               title,
               profile.activeProvider,
-              profile.activeModel
+              profile.activeModel,
+              {
+                mode: isDevMode ? 'dev' : 'chat',
+                ...(currentDevProj && isDevMode
+                  ? { projectName: currentDevProj.name, projectPath: currentDevProj.path }
+                  : {}),
+              }
             );
             targetConvId = created.id;
+            lastTabConvIdRef.current[isDevMode ? 'dev' : 'chat'] = targetConvId;
             skipNextLoadConvIdRef.current = targetConvId;
             activeConvIdRef.current = targetConvId;
-            setConversations((prev) => [created, ...prev]);
+            setConversations((prev) => {
+              const next = [created, ...prev];
+              return next.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+            });
             setActiveConvId(targetConvId);
           }
 
@@ -1256,25 +1870,78 @@ function VortexWorkspace() {
           return targetConvId;
         })();
 
+        // 15s hard timeout for chat (60s for Dev complete site generation)
+        responseTimeoutId = window.setTimeout(() => {
+          timedOutByClient = true;
+          abortController.abort();
+        }, isDevMode ? 60000 : 15000);
+
+        // In Dev mode, automatically select the strongest coding model available on the user's key
+        const devProviderKeyList =
+          profile.activeProvider === 'free_gemini'
+            ? []
+            : (apiKeys[profile.activeProvider as ApiKeyProviderId]?.items as Array<{
+                id: string;
+                name?: string;
+                hasVision?: boolean;
+              }>) || [];
+        const effectiveDevChoice = isDevMode
+          ? pickStrongestModelForDev(
+              profile.activeProvider,
+              profile.activeModel,
+              devProviderKeyList
+            )
+          : { provider: profile.activeProvider, model: profile.activeModel };
+        const requestModel = effectiveDevChoice.model;
+
+        if (isDevMode) {
+          const initProgress: DevProgressItem[] = [
+            { label: t.devProgressPlanning, status: 'active' },
+          ];
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? { ...m, devProgress: initProgress, liveStatus: t.devProgressPlanning }
+                : m
+            )
+          );
+        }
+
+        // Only send recent history (#38)
+        const historyLimit = trivialChat ? 2 : isDevMode ? 12 : isVoiceMode || simpleAction ? 4 : 6;
         const res = await fetch('/api/ai/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: abortController.signal,
           body: JSON.stringify({
             provider: profile.activeProvider,
-            model: profile.activeModel,
+            model: requestModel,
             apiKey: activeKey,
             voiceMode: isVoiceMode,
-            messages: historySnapshot.slice(-10).map((m) => ({ role: m.role, content: m.content })),
-            attachment: currentAttachment
-              ? {
-                  name: currentAttachment.name,
-                  mimeType: currentAttachment.mimeType,
-                  kind: currentAttachment.kind,
-                  base64: currentAttachment.base64 || '',
-                  textContent: currentAttachment.textContent || '',
-                }
-              : undefined,
+            simpleAction,
+            trivialChat,
+            devMode: isDevMode,
+            devProjectContext,
+            musicContext:
+              trivialChat || isDevMode
+                ? undefined
+                : {
+                    ...(currentMusicStateRef.current || {}),
+                    preferredPlatform: preferredMusicPlatform,
+                  },
+            messages: historySnapshot
+              .slice(-historyLimit)
+              .map((m) => ({ role: m.role, content: m.content })),
+            attachment:
+              currentAttachment && !trivialChat
+                ? {
+                    name: currentAttachment.name,
+                    mimeType: currentAttachment.mimeType,
+                    kind: currentAttachment.kind,
+                    base64: currentAttachment.base64 || '',
+                    textContent: currentAttachment.textContent || '',
+                  }
+                : undefined,
           }),
         });
 
@@ -1288,6 +1955,7 @@ function VortexWorkspace() {
         const decoder = new TextDecoder();
         let buffer = '';
         let streamedText = '';
+        let devRawOutput = '';
         let finalThought = '';
         let finalSources: Array<{ url: string; title?: string }> = [];
         let finalActivityLog: string[] = placeholderMsg.activityLog ? [...placeholderMsg.activityLog] : [];
@@ -1324,23 +1992,30 @@ function VortexWorkspace() {
             }
 
             if (eventName === 'status') {
-              const label = String(payload.label || 'Processando...');
-              if (!finalActivityLog.includes(label)) {
-                finalActivityLog = [...finalActivityLog, label];
+              if (!trivialChat) {
+                const label = String(payload.label || 'Processando...');
+                if (!finalActivityLog.includes(label)) {
+                  finalActivityLog = [...finalActivityLog, label];
+                }
+                setCallLiveStatus(label);
+                updatePlaceholder({ liveStatus: label, activityLog: finalActivityLog });
               }
-              setCallLiveStatus(label);
-              updatePlaceholder({ liveStatus: label, activityLog: finalActivityLog });
             } else if (eventName === 'thought') {
               const chunk = String(payload.text || '');
-              if (chunk) {
+              if (chunk && !trivialChat) {
                 finalThought += chunk;
                 updatePlaceholder({ thoughtSummary: finalThought });
               }
             } else if (eventName === 'delta') {
               const chunk = String(payload.text || '');
               if (chunk) {
+                clearResponseTimeout();
                 streamedText += chunk;
-                const displayClean = stripLiveStreamingTokens(streamedText);
+                const displayClean = trivialChat
+                  ? streamedText
+                  : isDevMode
+                    ? stripCodeBlocksForDevChat(streamedText)
+                    : stripLiveStreamingTokens(streamedText);
                 if (isVoiceMode) setLastSpokenReply(displayClean);
                 updatePlaceholder({ content: displayClean });
               }
@@ -1353,8 +2028,13 @@ function VortexWorkspace() {
                 updatePlaceholder({ sources: finalSources });
               }
             } else if (eventName === 'error') {
+              clearResponseTimeout();
               streamError = String(payload.error || 'Erro ao conversar com o modelo.');
             } else if (eventName === 'done') {
+              clearResponseTimeout();
+              if (typeof payload.actualModel === 'string' && payload.actualModel.trim()) {
+                setActiveModelRuntime(payload.actualModel.trim());
+              }
               if (typeof payload.text === 'string' && payload.text.trim()) {
                 streamedText = payload.text;
               }
@@ -1372,43 +2052,292 @@ function VortexWorkspace() {
                 finalSources = payload.sources as Array<{ url: string; title?: string }>;
               }
               if (Array.isArray(payload.activityLog)) {
-                finalActivityLog = payload.activityLog as string[];
+                finalActivityLog = trivialChat ? [] : (payload.activityLog as string[]);
               }
               if (typeof payload.thoughtSummary === 'string' && payload.thoughtSummary.trim()) {
                 finalThought = payload.thoughtSummary;
               }
+              if (typeof payload.devRawOutput === 'string') {
+                devRawOutput = payload.devRawOutput;
+              }
             }
           }
         }
+        clearResponseTimeout();
 
         if (streamError && !streamedText) {
-          const errMsg = await appendMessage(user.uid, convId, {
-            role: 'assistant',
-            content: `Não consegui responder agora, senhor: ${streamError}`,
-          });
-          setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? errMsg : m)));
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    streaming: false,
+                    liveStatus: '',
+                    activityLog: [],
+                    isError: true,
+                    failedPrompt: userText,
+                    content: `${t.cannotReplyPrefix}: ${streamError}`,
+                  }
+                : m
+            )
+          );
           showToast(streamError, 'error');
+          if (isVoiceMode) {
+            setVoiceCallError(streamError);
+            setLastSpokenReply(`${t.cannotReplyPrefix}: ${streamError}`);
+          }
           if (isVoiceMode && !aiCallMutedRef.current) {
             void speakText({
-              text: `Desculpe senhor, tive um erro ao responder: ${streamError}`,
+              text: `${t.cannotReplyPrefix}: ${streamError}`,
               provider: profile.voiceProvider,
               apiKey:
                 profile.voiceProvider === 'browser'
                   ? ''
                   : apiKeys[profile.voiceProvider as ApiKeyProviderId]?.apiKey || '',
               voiceId: profile.voiceId,
+              language: detectTextLanguage(streamError, language),
               onStart: () => setIsAiSpeaking(true),
               onAudioLevel: (lvl) => setAiAudioLevel(lvl),
               onEnd: () => {
                 setIsAiSpeaking(false);
                 setAiAudioLevel(0);
               },
+              onError: (msg) => setVoiceCallError(msg),
+              onVoiceFallbackToText: (reason) => setVoiceCallError(reason),
             });
           }
           return;
         }
 
-        const aiText = streamedText.trim() || 'Pronto, senhor.';
+        let appliedDevChanges: DevFileChange[] = [];
+        let devProgressResult: DevProgressItem[] | undefined;
+        let devCardResult: DevProjectCardData | undefined;
+        let pendingAutoFixPrompt = '';
+        let aiText = streamedText.trim() || 'Pronto, senhor.';
+
+        if (isDevMode && (devRawOutput || streamedText)) {
+          const parsedDev = parseDevFileBlocks(devRawOutput || streamedText);
+          if (parsedDev.cleanText) {
+            aiText = stripCodeBlocksForDevChat(parsedDev.cleanText) || 'Pronto, senhor.';
+          } else {
+            aiText = stripCodeBlocksForDevChat(aiText) || 'Pronto, senhor.';
+          }
+          if (parsedDev.files.length > 0) {
+            const currentAttempt = Math.min(3, (devAutoFixAttemptRef.current || 0) + 1);
+            devProgressResult = [
+              { label: t.devProgressPlanning, status: 'done' },
+              { label: t.devProgressWriting, status: 'active' },
+            ];
+            updatePlaceholder({
+              devProgress: devProgressResult,
+              liveStatus: t.devProgressWriting,
+            });
+
+            let proj = devProjectRef.current;
+            if (proj && proj.isDesktopFolder && window.vortexDesktop?.devApplyProjectChanges) {
+              const applyRes = await window.vortexDesktop.devApplyProjectChanges(
+                proj.path,
+                parsedDev.files.map((f) => ({
+                  path: f.path,
+                  action: f.action,
+                  content: f.content,
+                }))
+              );
+              if (applyRes.ok && Array.isArray(applyRes.results)) {
+                appliedDevChanges = applyRes.results;
+              } else {
+                showToast(applyRes.error || 'Erro ao aplicar arquivos no projeto.', 'error');
+              }
+              if (window.vortexDesktop.devListProjectFiles) {
+                const listed = await window.vortexDesktop.devListProjectFiles(proj.path);
+                if (listed.ok) {
+                  setDevProject((prev) => (prev ? { ...prev, files: listed.files } : prev));
+                }
+              }
+            } else {
+              // Web preview or user hasn't picked a folder yet: store inside virtual project safely
+              if (!proj) {
+                const virtualProj: DevProjectInfo = {
+                  name: 'projeto-vortex',
+                  path: 'virtual://projeto-vortex',
+                  isDesktopFolder: false,
+                  files: [],
+                };
+                proj = virtualProj;
+                setDevProject(virtualProj);
+                devProjectRef.current = virtualProj;
+              }
+              const nextVirtual = { ...webVirtualFilesRef.current };
+              const results: DevFileChange[] = [];
+              for (const f of parsedDev.files) {
+                const safeRel = normalizeSafeRelativePath(f.path);
+                if (!safeRel) continue;
+                const existed = nextVirtual[safeRel] !== undefined;
+                const beforeContent = existed ? nextVirtual[safeRel] : '';
+                if (f.action === 'delete') {
+                  delete nextVirtual[safeRel];
+                  const d = computeUnifiedDiff(beforeContent, '');
+                  results.push({
+                    path: safeRel,
+                    action: 'delete',
+                    beforeContent,
+                    afterContent: '',
+                    addedLines: d.added,
+                    removedLines: d.removed,
+                  });
+                } else {
+                  nextVirtual[safeRel] = f.content;
+                  const d = computeUnifiedDiff(beforeContent, f.content);
+                  results.push({
+                    path: safeRel,
+                    action: existed ? 'edit' : 'create',
+                    beforeContent,
+                    afterContent: f.content,
+                    addedLines: d.added,
+                    removedLines: d.removed,
+                  });
+                }
+              }
+              webVirtualFilesRef.current = nextVirtual;
+              appliedDevChanges = results;
+              const virtualEntries: DevProjectFileEntry[] = Object.keys(nextVirtual)
+                .sort((a, b) => a.localeCompare(b))
+                .map((p) => ({
+                  path: p,
+                  size: new Blob([nextVirtual[p]]).size,
+                  isDirectory: false,
+                }));
+              setDevProject((prev) =>
+                prev ? { ...prev, files: virtualEntries } : { ...proj!, files: virtualEntries }
+              );
+            }
+
+            if (appliedDevChanges.length > 0) {
+              setDevLatestChanges((prev) => {
+                const next = { ...prev };
+                for (const ch of appliedDevChanges) next[ch.path] = ch;
+                return next;
+              });
+              const firstGood = appliedDevChanges.find((c) => !c.error) || appliedDevChanges[0];
+              setDevSelectedPath(firstGood.path);
+              setDevSelectedContent(firstGood.afterContent || firstGood.beforeContent);
+            }
+
+            // Compile, check errors, and auto-fix up to 3 attempts
+            devProgressResult = [
+              { label: t.devProgressPlanning, status: 'done' },
+              { label: t.devProgressWriting, status: 'done' },
+              { label: t.devProgressCompiling(currentAttempt, 3), status: 'active' },
+            ];
+            updatePlaceholder({
+              devProgress: devProgressResult,
+              liveStatus: t.devProgressCompiling(currentAttempt, 3),
+            });
+
+            let compileRes: DevCompileResult;
+            if (proj && proj.isDesktopFolder && window.vortexDesktop?.devCompileProject) {
+              compileRes = await window.vortexDesktop.devCompileProject(proj.path);
+            } else {
+              const bundled = buildIsolatedPreviewBundle(webVirtualFilesRef.current);
+              compileRes = { ...bundled, mode: 'virtual' };
+            }
+
+            if (compileRes.ok) {
+              devAutoFixAttemptRef.current = 0;
+              if (compileRes.html) {
+                setDevPreviewHtml(compileRes.html);
+                setDevPreviewError('');
+              }
+              setDevPreviewMissingNode(false);
+              setDevPreviewUnknownPackages([]);
+              setDevPreviewDesktopShot(compileRes.desktopScreenshot || '');
+              setDevPreviewMobileShot(compileRes.mobileScreenshot || '');
+              devProgressResult = [
+                { label: t.devProgressPlanning, status: 'done' },
+                { label: t.devProgressWriting, status: 'done' },
+                { label: t.devProgressCompiling(currentAttempt, 3), status: 'done' },
+                { label: t.devProgressDone, status: 'done' },
+              ];
+            } else if (compileRes.missingNode || compileRes.needsPackageConfirmation) {
+              devAutoFixAttemptRef.current = 0;
+              const errMsg =
+                compileRes.errorSummaryPt ||
+                compileRes.errors[0] ||
+                'Confirmação necessária antes de compilar.';
+              setDevPreviewError(errMsg);
+              setDevPreviewMissingNode(Boolean(compileRes.missingNode));
+              setDevPreviewUnknownPackages(compileRes.unknownPackages || []);
+              devProgressResult = [
+                { label: t.devProgressPlanning, status: 'done' },
+                { label: t.devProgressWriting, status: 'done' },
+                { label: t.devProgressCompiling(currentAttempt, 3), status: 'error' },
+                { label: t.devProgressFailed, status: 'error' },
+              ];
+            } else if (currentAttempt < 3) {
+              const nextAttempt = currentAttempt + 1;
+              devAutoFixAttemptRef.current = currentAttempt;
+              const errMsg =
+                compileRes.errorSummaryPt ||
+                compileRes.errors[0] ||
+                'Erro de compilação no projeto.';
+              devProgressResult = [
+                { label: t.devProgressPlanning, status: 'done' },
+                { label: t.devProgressWriting, status: 'done' },
+                { label: t.devProgressCompiling(currentAttempt, 3), status: 'error' },
+                { label: t.devProgressAutoFixing(nextAttempt, 3), status: 'active' },
+              ];
+              pendingAutoFixPrompt = `A compilação ou verificação visual do site falhou na tentativa ${currentAttempt}/3. Corrija o erro abaixo e reenvie apenas os arquivos completos necessários:\n\nErro: ${errMsg}`;
+            } else {
+              devAutoFixAttemptRef.current = 0;
+              const errMsg =
+                compileRes.errorSummaryPt ||
+                compileRes.errors[0] ||
+                'Erro de compilação no projeto.';
+              setDevPreviewError(errMsg);
+              setDevPreviewMissingNode(false);
+              setDevPreviewUnknownPackages([]);
+              devProgressResult = [
+                { label: t.devProgressPlanning, status: 'done' },
+                { label: t.devProgressWriting, status: 'done' },
+                { label: t.devProgressCompiling(3, 3), status: 'error' },
+                { label: t.devProgressFailed, status: 'error' },
+              ];
+            }
+
+            const totalFileCount = proj?.isDesktopFolder
+              ? Math.max(
+                  appliedDevChanges.filter((c) => c.action !== 'delete').length,
+                  (devProjectRef.current?.files || []).filter((f) => !f.isDirectory).length
+                )
+              : Object.keys(webVirtualFilesRef.current).length;
+
+            if (!pendingAutoFixPrompt) {
+              devCardResult = {
+                projectName: proj?.name || 'projeto-vortex',
+                fileCount: totalFileCount,
+                compiledOk: compileRes.ok,
+                compileError: compileRes.ok
+                  ? undefined
+                  : compileRes.errorSummaryPt || compileRes.errors[0] || '',
+                missingNode: Boolean(compileRes.missingNode),
+                needsPackageConfirmation: Boolean(compileRes.needsPackageConfirmation),
+                unknownPackages: compileRes.unknownPackages || [],
+                desktopScreenshot: compileRes.desktopScreenshot || undefined,
+                mobileScreenshot: compileRes.mobileScreenshot || undefined,
+                attempts: currentAttempt,
+                readyAt: new Date().toISOString(),
+              };
+            }
+          } else {
+            devAutoFixAttemptRef.current = 0;
+          }
+          finalAction = null;
+        }
+
+        const maybeSuggestion = !isDevMode ? extractMusicSuggestionFromText(aiText) : '';
+        if (maybeSuggestion) {
+          lastMusicSuggestionRef.current = maybeSuggestion;
+        }
         if (isVoiceMode) setLastSpokenReply(aiText);
 
         // Start TTS IMMEDIATELY on voice mode without waiting for Firestore round-trip!
@@ -1435,7 +2364,13 @@ function VortexWorkspace() {
               setSpeakingMsgId((prev) => (prev === tempAssistantId ? null : prev));
               setCallLiveStatus('');
             },
-            onError: (msg) => showToast(msg, 'error'),
+            onError: (msg) => {
+              setVoiceCallError(msg);
+              showToast(msg, 'error');
+            },
+            onVoiceFallbackToText: (reason) => {
+              setVoiceCallError(reason);
+            },
           });
         }
 
@@ -1453,6 +2388,9 @@ function VortexWorkspace() {
           sources: finalSources,
           activityLog: finalActivityLog,
           thoughtSummary: finalThought,
+          ...(appliedDevChanges.length > 0 ? { devChanges: appliedDevChanges } : {}),
+          ...(devProgressResult ? { devProgress: devProgressResult } : {}),
+          ...(devCardResult ? { devProjectCard: devCardResult } : {}),
         };
 
         setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? enrichedMsg : m)));
@@ -1460,8 +2398,14 @@ function VortexWorkspace() {
 
         void touchConversation(user.uid, convId, {
           provider: profile.activeProvider,
-          model: profile.activeModel,
+          model: requestModel,
         });
+
+        if (pendingAutoFixPrompt) {
+          window.setTimeout(() => {
+            void sendMessageCoreRef.current?.(pendingAutoFixPrompt);
+          }, 150);
+        }
 
         // Compute strict untrusted-source metadata (pages or files read by AI NEVER trigger PC actions)
         const combinedReasons = [...finalSourceMeta.reasons];
@@ -1516,8 +2460,14 @@ function VortexWorkspace() {
                 actionStatus: 'none',
               });
               setMessages((prev) => [...prev, desktopOnlyMsg]);
-            } else if (execAction.type === 'open_app' || execAction.type === 'lock_screen') {
-              // Requirement #3: open_app and lock_screen execute DIRECTLY without confirmation!
+            } else if (
+              execAction.type === 'open_app' ||
+              execAction.type === 'lock_screen' ||
+              execAction.type === 'alarm_create' ||
+              execAction.type === 'alarm_list' ||
+              execAction.type === 'alarm_delete'
+            ) {
+              // Direct safe desktop actions (alarms only touch VortexCode_Alarm_* in Task Scheduler)
               setCallLiveStatus(`Executando: ${execAction.title}`);
               await runExecutorDesktopAction(convId, aiMsg.id, execAction, {
                 sourceMeta: effectiveSourceMeta,
@@ -1529,16 +2479,29 @@ function VortexWorkspace() {
                     action: execAction,
                     sourceMeta: effectiveSourceMeta,
                   })
-                : { ok: true, confirmationId: undefined };
+                : { ok: true, confirmationId: undefined, blocked: false, error: undefined, safety: undefined };
 
               if (!prep.ok && prep.blocked) {
                 await updateMessageActionStatus(user.uid, convId, aiMsg.id, 'blocked');
                 setMessages((prev) =>
                   prev.map((m) => (m.id === aiMsg.id ? { ...m, actionStatus: 'blocked' } : m))
                 );
+                const blockedMsg = await appendMessage(user.uid, convId, {
+                  role: 'assistant',
+                  content: prep.error || 'Ação bloqueada pela política de segurança.',
+                  actionStatus: 'none',
+                });
+                setMessages((prev) => [...prev, blockedMsg]);
               } else {
+                const isInstall =
+                  Boolean(execAction.installTarget) ||
+                  /(winget\s+install|msiexec|choco\s+install|scoop\s+install)/i.test(execAction.payload);
                 setPendingPermission({
-                  action: execAction,
+                  action: {
+                    ...execAction,
+                    ...(prep.safety ? { safety: prep.safety } : {}),
+                    ...(isInstall ? { attempt: execAction.attempt || 1, maxAttempts: 3 } : {}),
+                  },
                   convId,
                   messageId: aiMsg.id,
                   confirmationId: prep.confirmationId,
@@ -1547,10 +2510,12 @@ function VortexWorkspace() {
               }
             }
           } else {
-            // Other actions (open_url, youtube_play, spotify_play, close_app, etc.)
+            // Other actions (open_url, youtube_play, spotify_play, music_control, close_app, etc.)
             const isDirectMusic =
               window.vortexDesktop?.isDesktop &&
-              (finalAction!.type === 'spotify_play' || finalAction!.type === 'youtube_play');
+              (finalAction!.type === 'spotify_play' ||
+                finalAction!.type === 'youtube_play' ||
+                finalAction!.type === 'music_control');
             const hasAlways = permissionsRef.current.some(
               (p) => p.actionKey === finalAction!.type && p.decision === 'always'
             );
@@ -1561,7 +2526,7 @@ function VortexWorkspace() {
               );
             } else if (isDirectMusic || hasAlways) {
               setCallLiveStatus(
-                isDirectMusic ? `Iniciando: ${finalAction.title}` : `Executando: ${finalAction.title}`
+                isDirectMusic ? 'Procurando...' : `Executando: ${finalAction.title}`
               );
               await runActionAndRecord(convId, aiMsg.id, finalAction, 'allowed_always');
             } else {
@@ -1575,7 +2540,9 @@ function VortexWorkspace() {
           }
         }
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
+        clearResponseTimeout();
+        if (timedOutByClient) {
+          const timeoutMsg = t.timeoutError;
           setMessages((prev) =>
             prev.map((m) =>
               m.id === tempAssistantId
@@ -1583,7 +2550,25 @@ function VortexWorkspace() {
                     ...m,
                     streaming: false,
                     liveStatus: '',
-                    content: stripLiveStreamingTokens(m.content) || 'Resposta interrompida, senhor.',
+                    activityLog: [],
+                    isError: true,
+                    failedPrompt: text || rawText,
+                    content: timeoutMsg,
+                  }
+                : m
+            )
+          );
+          showToast(timeoutMsg, 'error');
+          setCallLiveStatus('');
+        } else if (err instanceof DOMException && err.name === 'AbortError') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    streaming: false,
+                    liveStatus: '',
+                    content: stripLiveStreamingTokens(m.content) || t.interrupted,
                   }
                 : m
             )
@@ -1591,11 +2576,26 @@ function VortexWorkspace() {
           setCallLiveStatus('');
         } else {
           const msg = err instanceof Error ? err.message : 'Erro ao enviar mensagem.';
-          setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    streaming: false,
+                    liveStatus: '',
+                    activityLog: [],
+                    isError: true,
+                    failedPrompt: text || rawText,
+                    content: `${t.cannotReplyPrefix}: ${msg}`,
+                  }
+                : m
+            )
+          );
           showToast(msg, 'error');
           setCallLiveStatus('');
         }
       } finally {
+        clearResponseTimeout();
         if (streamAbortRef.current === abortController) streamAbortRef.current = null;
         sendingRef.current = false;
         setSending(false);
@@ -1604,7 +2604,10 @@ function VortexWorkspace() {
     [
       apiKeys,
       attachment,
+      devSelectedPath,
+      language,
       normalizeExecutorActionClient,
+      preferredMusicPlatform,
       profile.activeModel,
       profile.activeModelHasVision,
       profile.activeProvider,
@@ -1615,6 +2618,12 @@ function VortexWorkspace() {
       sendActionFeedbackToAi,
       showToast,
       stripLiveStreamingTokens,
+      t.cannotReplyPrefix,
+      t.interrupted,
+      t.searchingStatus,
+      t.statusThinkingFast,
+      t.thinking,
+      t.timeoutError,
       user,
     ]
   );
@@ -1626,6 +2635,7 @@ function VortexWorkspace() {
     setSpeakingMsgId(null);
     setCallLiveStatus('');
     setLastSpokenReply('');
+    setVoiceCallError('');
     setVoiceCallOpen(false);
   }, []);
 
@@ -1639,6 +2649,225 @@ function VortexWorkspace() {
     setAiAudioLevel(0);
     setSpeakingMsgId(null);
   }, []);
+
+  const handleExecuteLiveToolCall = useCallback(
+    async (call: LiveToolCallItem): Promise<Record<string, unknown>> => {
+      const desktop = window.vortexDesktop;
+      const args = call.args || {};
+      if (!desktop?.isDesktop) {
+        return {
+          ok: false,
+          error: 'Esta ação funciona apenas no aplicativo desktop Windows (.exe).',
+        };
+      }
+
+      if (call.name === 'open_app' && desktop.executeAction) {
+        const appName = String(args.appName || '').trim();
+        if (!appName) return { ok: false, error: 'Nome do aplicativo vazio.' };
+        setCallLiveStatus(`Abrindo ${appName}...`);
+        const res = await desktop.executeAction({
+          action: {
+            type: 'open_app',
+            title: `Abrir ${appName}`,
+            payload: appName,
+          },
+          sourceMeta: { tainted: false, reasons: [] },
+        });
+        setCallLiveStatus('');
+        return res.ok
+          ? { ok: true, message: res.entry?.output || `${appName} aberto.` }
+          : { ok: false, error: res.error || res.entry?.error || `Não foi possível abrir ${appName}.` };
+      }
+
+      if (call.name === 'lock_screen' && desktop.executeAction) {
+        const res = await desktop.executeAction({
+          action: {
+            type: 'lock_screen',
+            title: 'Bloquear tela',
+            payload: 'lock',
+          },
+          sourceMeta: { tainted: false, reasons: [] },
+        });
+        return res.ok
+          ? { ok: true, message: 'Tela bloqueada.' }
+          : { ok: false, error: res.error || res.entry?.error || 'Falha ao bloquear a tela.' };
+      }
+
+      if (call.name === 'play_music' && desktop.playMusic) {
+        const query = String(args.query || '').trim();
+        if (!query) return { ok: false, error: 'Informe o nome da música ou artista.' };
+        const reqPlat = String(args.platform || '').toLowerCase();
+        const platform =
+          reqPlat === 'youtube' || reqPlat === 'spotify' ? reqPlat : preferredMusicPlatform;
+        setMusicStatusLabel('Procurando...');
+        setCallLiveStatus('Procurando...');
+        const res = await desktop.playMusic({ platform, query });
+        setCallLiveStatus('');
+        if (res.ok && res.confirmed) {
+          const title = res.title || query;
+          setCurrentMusicState({
+            title,
+            artist: res.artist,
+            source: res.source,
+            playing: true,
+            url: res.url,
+            updatedAt: Date.now(),
+          });
+          setMusicStatusLabel('Tocando');
+          return {
+            ok: true,
+            playing: true,
+            title,
+            artist: res.artist || '',
+            source: res.source,
+            fallbackFrom: res.fallbackFrom,
+          };
+        }
+        setMusicStatusLabel('');
+        return {
+          ok: false,
+          playing: false,
+          error: res.error || `Não consegui tocar "${query}".`,
+        };
+      }
+
+      if (call.name === 'music_control' && desktop.musicControl) {
+        const rawCmd = String(args.command || '').trim();
+        const allowedCommands: readonly MusicControlAction[] = [
+          'pause',
+          'resume',
+          'toggle',
+          'next',
+          'prev',
+          'volume_up',
+          'volume_down',
+          'mute',
+          'repeat',
+          'restart',
+          'now_playing',
+        ];
+        if (!allowedCommands.includes(rawCmd as MusicControlAction)) {
+          return { ok: false, error: 'Comando de música inválido.' };
+        }
+        const res = await desktop.musicControl(rawCmd as MusicControlAction);
+        if (res.ok) {
+          const nextState: MusicState = {
+            title: res.title || currentMusicStateRef.current?.title || '',
+            artist: res.artist || currentMusicStateRef.current?.artist || '',
+            source: res.source || currentMusicStateRef.current?.source || 'none',
+            playing:
+              typeof res.playing === 'boolean'
+                ? res.playing
+                : Boolean(currentMusicStateRef.current?.playing),
+            volume: res.volume ?? currentMusicStateRef.current?.volume,
+            muted: res.muted ?? currentMusicStateRef.current?.muted,
+            repeat: res.repeat ?? currentMusicStateRef.current?.repeat,
+            url: res.url || currentMusicStateRef.current?.url || '',
+            updatedAt: Date.now(),
+          };
+          setCurrentMusicState(nextState);
+          setMusicStatusLabel(nextState.playing ? 'Tocando' : '');
+        }
+        return {
+          ok: res.ok,
+          playing: res.playing,
+          title: res.title || currentMusicStateRef.current?.title || '',
+          artist: res.artist || currentMusicStateRef.current?.artist || '',
+          error: res.error,
+        };
+      }
+
+      if (call.name === 'alarm_create' && desktop.alarmCreate) {
+        const res = await desktop.alarmCreate({
+          title: String(args.title || 'Alarme Vortex Code'),
+          time: String(args.time || ''),
+          recurrence:
+            args.recurrence === 'daily' || args.recurrence === 'weekdays'
+              ? args.recurrence
+              : 'once',
+          date: typeof args.date === 'string' ? args.date : undefined,
+        });
+        return res.ok
+          ? { ok: true, message: res.message || 'Alarme criado no Agendador de Tarefas.' }
+          : { ok: false, error: res.error || 'Não consegui criar o alarme.' };
+      }
+
+      if (call.name === 'alarm_list' && desktop.alarmList) {
+        const res = await desktop.alarmList();
+        return res.ok
+          ? {
+              ok: true,
+              alarms: res.alarms,
+              message: res.alarms.length
+                ? `${res.alarms.length} alarme(s) encontrado(s).`
+                : 'Nenhum alarme encontrado no Agendador de Tarefas.',
+            }
+          : { ok: false, error: res.error || 'Erro ao listar alarmes.' };
+      }
+
+      if (call.name === 'alarm_delete' && desktop.alarmDelete) {
+        const res = await desktop.alarmDelete(String(args.query || ''));
+        return res.ok
+          ? { ok: true, deletedCount: res.deletedCount || 0, message: res.message || 'Alarme apagado.' }
+          : { ok: false, error: res.error || 'Não consegui apagar o alarme.' };
+      }
+
+      return { ok: false, error: `Ação desconhecida: ${call.name}` };
+    },
+    [preferredMusicPlatform]
+  );
+
+  const handleLiveTurnComplete = useCallback(
+    async (userText: string, assistantText: string) => {
+      if (!user) return;
+      const cleanUser = userText.trim();
+      const cleanAssistant = assistantText.trim();
+      if (!cleanUser && !cleanAssistant) return;
+
+      let convId = activeConvIdRef.current;
+      if (!convId) {
+        const created = await createConversation(
+          user.uid,
+          (cleanUser || cleanAssistant || 'Ligação de voz').slice(0, 48),
+          profile.activeProvider,
+          profile.activeModel,
+          { mode: 'chat' }
+        );
+        convId = created.id;
+        lastTabConvIdRef.current.chat = convId;
+        skipNextLoadConvIdRef.current = convId;
+        activeConvIdRef.current = convId;
+        setConversations((prev) => [created, ...prev]);
+        setActiveConvId(convId);
+      }
+
+      const appended: ChatMessage[] = [];
+      if (cleanUser) {
+        const uMsg = await appendMessage(user.uid, convId, {
+          role: 'user',
+          content: cleanUser,
+        });
+        appended.push(uMsg);
+      }
+      if (cleanAssistant) {
+        const aMsg = await appendMessage(user.uid, convId, {
+          role: 'assistant',
+          content: cleanAssistant,
+          actionStatus: 'none',
+        });
+        appended.push(aMsg);
+      }
+      if (appended.length > 0) {
+        messagesRef.current = [...messagesRef.current, ...appended];
+        setMessages((prev) => [...prev, ...appended]);
+        void touchConversation(user.uid, convId, {
+          provider: profile.activeProvider,
+          model: 'gemini-4-live',
+        });
+      }
+    },
+    [profile.activeModel, profile.activeProvider, user]
+  );
 
   // Listen to native Electron floating bar actions
   useEffect(() => {
@@ -1778,9 +3007,10 @@ function VortexWorkspace() {
     }
     const rec = createSpeechRecognizer({
       continuous: true,
-      onTranscript: (t) => {
+      language: getSpeechLocale(language),
+      onTranscript: (spoken) => {
         const prefix = dictBaseInputRef.current.trim();
-        setInput(prefix ? `${prefix} ${t}` : t);
+        setInput(prefix ? `${prefix} ${spoken}` : spoken);
       },
       onError: (msg) => {
         showToast(msg, 'error');
@@ -1802,20 +3032,676 @@ function VortexWorkspace() {
     }
   };
 
+  const handleSwitchTab = (nextTab: WorkspaceMode) => {
+    if (nextTab === activeTab) return;
+    lastTabConvIdRef.current[activeTab] = activeConvId;
+    setActiveTab(nextTab);
+    setPlusMenuOpen(false);
+    setOpenConvMenuId(null);
+    const savedId = lastTabConvIdRef.current[nextTab];
+    const matchingSaved = savedId
+      ? conversations.find((c) => c.id === savedId && (c.mode === 'dev' ? 'dev' : 'chat') === nextTab)
+      : undefined;
+    if (matchingSaved) {
+      setActiveConvId(matchingSaved.id);
+    } else {
+      const firstOfMode = conversations.find((c) => (c.mode === 'dev' ? 'dev' : 'chat') === nextTab);
+      setActiveConvId(firstOfMode?.id || null);
+      if (!firstOfMode) setMessages([]);
+    }
+  };
+
   const handleNewChat = () => {
+    setPlusMenuOpen(false);
     setActiveConvId(null);
+    lastTabConvIdRef.current[activeTab] = null;
     setMessages([]);
     setSidebarOpen(false);
   };
 
-  const handleDeleteConv = async (e: React.MouseEvent, convId: string) => {
-    e.stopPropagation();
+  const handleCreateProject = async () => {
+    setPlusMenuOpen(false);
+    setSidebarOpen(false);
+    setActiveTab('dev');
+    activeTabRef.current = 'dev';
+
+    const desktop = window.vortexDesktop;
+    if (desktop?.isDesktop && desktop.devSelectProjectFolder) {
+      const res = await desktop.devSelectProjectFolder();
+      if (res.cancelled) return;
+      if (!res.ok || !res.path) {
+        showToast(res.error || 'Não foi possível abrir a pasta do projeto.', 'error');
+        return;
+      }
+      const nextProj: DevProjectInfo = {
+        name: res.name || 'projeto',
+        path: res.path,
+        isDesktopFolder: true,
+        files: res.files || [],
+      };
+      setDevProject(nextProj);
+      devProjectRef.current = nextProj;
+      setDevLatestChanges({});
+      setDevSelectedPath(null);
+      setDevSelectedContent('');
+      setDevPanelOpen(false);
+
+      if (user) {
+        const created = await createConversation(
+          user.uid,
+          nextProj.name,
+          profile.activeProvider,
+          profile.activeModel,
+          { mode: 'dev', projectName: nextProj.name, projectPath: nextProj.path }
+        );
+        skipNextLoadConvIdRef.current = created.id;
+        lastTabConvIdRef.current.dev = created.id;
+        setConversations((prev) =>
+          [created, ...prev].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+        );
+        setActiveConvId(created.id);
+        setMessages([]);
+      }
+      showToast(`Projeto aberto: ${nextProj.name}`);
+      return;
+    }
+
+    setCreateProjectModalOpen(true);
+  };
+
+  const handleCreateWebProject = async (projectName: string) => {
+    setCreateProjectModalOpen(false);
+    webVirtualFilesRef.current = {};
+    const nextProj: DevProjectInfo = {
+      name: projectName,
+      path: `virtual://${projectName}`,
+      isDesktopFolder: false,
+      files: [],
+    };
+    setDevProject(nextProj);
+    devProjectRef.current = nextProj;
+    setDevLatestChanges({});
+    setDevSelectedPath(null);
+    setDevSelectedContent('');
+    setDevPanelOpen(false);
+    setActiveTab('dev');
+    activeTabRef.current = 'dev';
+
+    if (user) {
+      const created = await createConversation(
+        user.uid,
+        projectName,
+        profile.activeProvider,
+        profile.activeModel,
+        { mode: 'dev', projectName, projectPath: nextProj.path }
+      );
+      skipNextLoadConvIdRef.current = created.id;
+      lastTabConvIdRef.current.dev = created.id;
+      setConversations((prev) =>
+        [created, ...prev].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+      );
+      setActiveConvId(created.id);
+      setMessages([]);
+    }
+    showToast(`Projeto criado: ${projectName}`);
+  };
+
+  const handleRefreshDevFiles = async () => {
+    const proj = devProjectRef.current;
+    if (!proj) return;
+    if (proj.isDesktopFolder && window.vortexDesktop?.devListProjectFiles) {
+      const res = await window.vortexDesktop.devListProjectFiles(proj.path);
+      if (res.ok) {
+        setDevProject((prev) => (prev ? { ...prev, files: res.files } : prev));
+      } else if (res.error) {
+        showToast(res.error, 'error');
+      }
+    } else {
+      const entries: DevProjectFileEntry[] = Object.keys(webVirtualFilesRef.current)
+        .sort((a, b) => a.localeCompare(b))
+        .map((p) => ({
+          path: p,
+          size: new Blob([webVirtualFilesRef.current[p]]).size,
+          isDirectory: false,
+        }));
+      setDevProject((prev) => (prev ? { ...prev, files: entries } : prev));
+    }
+  };
+
+  const handleSelectDevFile = async (relPath: string) => {
+    const proj = devProjectRef.current;
+    if (!proj) return;
+    setDevSelectedPath(relPath);
+    const ch = devLatestChanges[relPath];
+    setDevViewMode(ch ? 'diff' : 'code');
+    if (ch && ch.action === 'delete') {
+      setDevSelectedContent(ch.beforeContent);
+      return;
+    }
+    if (proj.isDesktopFolder && window.vortexDesktop?.devReadProjectFile) {
+      setDevSelectedLoading(true);
+      try {
+        const res = await window.vortexDesktop.devReadProjectFile(proj.path, relPath);
+        if (res.ok && typeof res.content === 'string') {
+          setDevSelectedContent(res.content);
+        } else {
+          showToast(res.error || 'Erro ao abrir arquivo.', 'error');
+        }
+      } finally {
+        setDevSelectedLoading(false);
+      }
+    } else {
+      setDevSelectedContent(webVirtualFilesRef.current[relPath] || '');
+    }
+  };
+
+  const handleDownloadDevZip = async () => {
+    const proj = devProjectRef.current;
+    if (!proj) return;
+    setDevZipLoading(true);
+    try {
+      if (proj.isDesktopFolder && window.vortexDesktop?.devDownloadProjectZip) {
+        const res = await window.vortexDesktop.devDownloadProjectZip(proj.path, proj.name);
+        if (res.cancelled) return;
+        if (res.ok) {
+          showToast(`ZIP salvo (${res.fileCount || 0} arquivos).`);
+        } else {
+          showToast(res.error || 'Erro ao gerar ZIP.', 'error');
+        }
+      } else {
+        const res = await downloadVirtualProjectZip(proj.name, webVirtualFilesRef.current);
+        if (res.ok) {
+          showToast(`ZIP baixado (${res.fileCount} arquivos).`);
+        } else {
+          showToast('Nenhum arquivo no projeto para baixar.', 'error');
+        }
+      }
+    } finally {
+      setDevZipLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.devGetPreviewServerStatus) return;
+    void desktop.devGetPreviewServerStatus().then((st) => {
+      if (st) setDevPreviewServerStatus(st);
+    });
+  }, []);
+
+  const handleOpenDevPreview = async (confirmUnknownPackages = false, targetMessageId?: string) => {
+    const proj = devProjectRef.current;
+    if (!proj) return;
+    setDevPreviewOpen(true);
+    setDevPreviewCompiling(true);
+    setDevPreviewError('');
+    setDevPreviewMissingNode(false);
+    setDevPreviewUnknownPackages([]);
+    try {
+      let res: DevCompileResult;
+      if (proj.isDesktopFolder && window.vortexDesktop?.devCompileProject) {
+        res = await window.vortexDesktop.devCompileProject(proj.path, { confirmUnknownPackages });
+      } else {
+        const bundled = buildIsolatedPreviewBundle(webVirtualFilesRef.current);
+        res = { ...bundled, mode: 'virtual' };
+      }
+      if (res.ok && res.html) {
+        setDevPreviewHtml(res.html);
+        setDevPreviewError('');
+        setDevPreviewDesktopShot(res.desktopScreenshot || '');
+        setDevPreviewMobileShot(res.mobileScreenshot || '');
+        if (targetMessageId) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === targetMessageId && m.devProjectCard
+                ? {
+                    ...m,
+                    devProjectCard: {
+                      ...m.devProjectCard,
+                      compiledOk: true,
+                      compileError: undefined,
+                      missingNode: false,
+                      needsPackageConfirmation: false,
+                      unknownPackages: [],
+                      desktopScreenshot: res.desktopScreenshot || m.devProjectCard.desktopScreenshot,
+                      mobileScreenshot: res.mobileScreenshot || m.devProjectCard.mobileScreenshot,
+                    },
+                  }
+                : m
+            )
+          );
+        }
+      } else {
+        setDevPreviewHtml(res.html || '');
+        const errMsg =
+          res.errorSummaryPt || res.errors[0] || 'Não foi possível compilar o site.';
+        setDevPreviewError(errMsg);
+        setDevPreviewMissingNode(Boolean(res.missingNode));
+        setDevPreviewUnknownPackages(res.unknownPackages || []);
+        if (targetMessageId) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === targetMessageId && m.devProjectCard
+                ? {
+                    ...m,
+                    devProjectCard: {
+                      ...m.devProjectCard,
+                      compiledOk: false,
+                      compileError: errMsg,
+                      missingNode: Boolean(res.missingNode),
+                      needsPackageConfirmation: Boolean(res.needsPackageConfirmation),
+                      unknownPackages: res.unknownPackages || [],
+                    },
+                  }
+                : m
+            )
+          );
+        }
+      }
+    } catch (err) {
+      setDevPreviewError(
+        err instanceof Error ? err.message : 'Erro inesperado ao compilar o site.'
+      );
+    } finally {
+      setDevPreviewCompiling(false);
+    }
+  };
+
+  const handleStartDevPreviewServer = async () => {
+    const proj = devProjectRef.current;
+    const desktop = window.vortexDesktop;
+    if (!proj || !proj.isDesktopFolder || !desktop?.devStartPreviewServer) return;
+    setDevPreviewServerLoading(true);
+    try {
+      const res = await desktop.devStartPreviewServer(proj.path);
+      if (res.ok && res.url) {
+        setDevPreviewServerStatus({
+          running: true,
+          url: res.url,
+          port: res.port || 0,
+          projectRoot: proj.path,
+          mode: res.mode,
+        });
+        showToast(t.devServerActive(res.url));
+      } else {
+        showToast(res.error || 'Erro ao iniciar servidor local.', 'error');
+      }
+    } finally {
+      setDevPreviewServerLoading(false);
+    }
+  };
+
+  const handleStopDevPreviewServer = async () => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.devStopPreviewServer) return;
+    setDevPreviewServerLoading(true);
+    try {
+      await desktop.devStopPreviewServer();
+      setDevPreviewServerStatus({ running: false, url: '', port: 0, projectRoot: '' });
+      showToast(t.devStopServer);
+    } finally {
+      setDevPreviewServerLoading(false);
+    }
+  };
+
+  const handleOfferInstallNode = async (messageId?: string) => {
+    setDevMissingRuntime(null);
+    setDevPreviewOpen(false);
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop) {
+      handleOpenRuntimeDownload('https://nodejs.org/');
+      return;
+    }
+    const installAction: VortexAction = {
+      type: 'run_command',
+      title: 'Instalar Node.js (LTS) oficial via winget',
+      description: 'Necessário para rodar npm install e vite build ao compilar sites no Vortex Code Dev.',
+      payload: 'winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements',
+      installTarget: 'Node.js LTS',
+    };
+    const prep = desktop.prepareAction
+      ? await desktop.prepareAction({ action: installAction })
+      : { ok: true, confirmationId: undefined, safety: undefined };
+    const convId = activeConvIdRef.current || activeConvId || '';
+    setPendingPermission({
+      action: {
+        ...installAction,
+        ...(prep.safety ? { safety: prep.safety } : {}),
+      },
+      convId,
+      messageId: messageId || 'local-node-install',
+      confirmationId: prep.confirmationId,
+    });
+  };
+
+  const handleFixPreviewError = (errorMessage: string) => {
+    setDevPreviewOpen(false);
+    devAutoFixAttemptRef.current = 0;
+    setActiveTab('dev');
+    activeTabRef.current = 'dev';
+    const prompt = `Corrija o seguinte erro encontrado ao compilar/visualizar o site e reenvie apenas os arquivos completos corrigidos:\n\n${errorMessage}`;
+    void sendMessageCoreRef.current?.(prompt);
+  };
+
+  useEffect(() => {
+    devRefreshFilesRef.current = handleRefreshDevFiles;
+  });
+
+  useEffect(() => {
+    sendMessageCoreRef.current = async (text: string) => {
+      await sendMessageCore(text);
+    };
+  });
+
+  const triggerAiErrorFix = useCallback(
+    (info: {
+      runtime: DevRuntimeKind | null;
+      commandDisplay: string;
+      entryFile: string;
+      exitCode: number | null;
+      output: string;
+    }) => {
+      if (!user || sendingRef.current || !sendMessageCoreRef.current) return;
+      const tail = info.output.trim().slice(-2500);
+      const rtName = info.runtime === 'python' ? 'Python' : 'Node.js';
+      const filePart = info.entryFile ? `\nArquivo: ${info.entryFile}` : '';
+      const prompt = `${t.devAutoFixPromptIntro}\n\nAmbiente: ${rtName}${filePart}\nComando: ${info.commandDisplay}\nCódigo de saída: ${info.exitCode ?? 'erro'}\n\nSaída:\n\`\`\`\n${tail || '(sem saída)'}\n\`\`\``;
+      setActiveTab('dev');
+      activeTabRef.current = 'dev';
+      void sendMessageCoreRef.current(prompt);
+    },
+    [t.devAutoFixPromptIntro, user]
+  );
+
+  useEffect(() => {
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.onDevRunEvent) return;
+    const unsubscribe = desktop.onDevRunEvent((evt) => {
+      if (evt.runId && devRunMetaRef.current.runId && evt.runId !== devRunMetaRef.current.runId) {
+        return;
+      }
+      if (evt.type === 'stdout' || evt.type === 'stderr' || evt.type === 'status') {
+        const chunk = evt.text || '';
+        if (!chunk) return;
+        devRunOutputRef.current = (devRunOutputRef.current + chunk).slice(-200_000);
+        const logType: 'stdout' | 'stderr' | 'meta' =
+          evt.type === 'stderr' ? 'stderr' : evt.type === 'status' ? 'meta' : 'stdout';
+        setDevRunState((prev) => ({
+          ...prev,
+          logs: [...prev.logs.slice(-600), { type: logType, text: chunk }],
+        }));
+      } else if (evt.type === 'exit') {
+        const isStopped = Boolean(evt.stopped);
+        const failed = !isStopped && (Boolean(evt.error) || (typeof evt.exitCode === 'number' && evt.exitCode !== 0));
+        const meta = devRunMetaRef.current;
+        if (evt.error) {
+          devRunOutputRef.current += `\n${evt.error}\n`;
+        }
+        setDevRunState((prev) => ({
+          ...prev,
+          status: isStopped ? 'stopped' : failed ? 'error' : 'success',
+          exitCode: typeof evt.exitCode === 'number' ? evt.exitCode : null,
+          durationMs: typeof evt.durationMs === 'number' ? evt.durationMs : null,
+          errorText: evt.error || '',
+          logs: evt.error
+            ? [...prev.logs, { type: 'stderr', text: `\n${evt.error}\n` }]
+            : prev.logs,
+        }));
+
+        if (!isStopped && !failed && meta.mode === 'install') {
+          void devRefreshFilesRef.current?.();
+        }
+        if (failed && !meta.autoFixSent) {
+          meta.autoFixSent = true;
+          triggerAiErrorFix({
+            runtime: meta.runtime,
+            commandDisplay: meta.commandDisplay,
+            entryFile: meta.entryFile,
+            exitCode: typeof evt.exitCode === 'number' ? evt.exitCode : null,
+            output: devRunOutputRef.current,
+          });
+        }
+      }
+    });
+    return unsubscribe;
+  }, [triggerAiErrorFix]);
+
+  const handleRequestDevRun = async (entryFile: string, runtime: DevRuntimeKind) => {
+    const proj = devProjectRef.current;
+    if (!proj) return;
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.devPlanRun) {
+      showToast(t.devDesktopOnlyRunNote, 'error');
+      return;
+    }
+    const plan = await desktop.devPlanRun({
+      projectRoot: proj.path,
+      runtime,
+      mode: 'run',
+      entryFile,
+    });
+    if (plan.missingRuntime) {
+      setDevMissingRuntime(runtime);
+      return;
+    }
+    if (!plan.ok) {
+      showToast(plan.error || 'Não foi possível preparar a execução.', 'error');
+      return;
+    }
+    setDevRunPlan(plan);
+  };
+
+  const handleRequestDevInstall = (defaultRuntime: DevRuntimeKind) => {
+    const proj = devProjectRef.current;
+    if (!proj) return;
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.devPlanRun) {
+      showToast(t.devDesktopOnlyRunNote, 'error');
+      return;
+    }
+    setDevInstallDefaultRuntime(defaultRuntime);
+    setDevInstallModalOpen(true);
+  };
+
+  const handleReviewDevInstall = async (runtime: DevRuntimeKind, packages: string[]) => {
+    const proj = devProjectRef.current;
+    setDevInstallModalOpen(false);
+    if (!proj) return;
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.devPlanRun) {
+      showToast(t.devDesktopOnlyRunNote, 'error');
+      return;
+    }
+    const plan = await desktop.devPlanRun({
+      projectRoot: proj.path,
+      runtime,
+      mode: 'install',
+      packages,
+    });
+    if (plan.missingRuntime) {
+      setDevMissingRuntime(runtime);
+      return;
+    }
+    if (!plan.ok) {
+      showToast(plan.error || 'Não foi possível preparar a instalação.', 'error');
+      return;
+    }
+    setDevRunPlan(plan);
+  };
+
+  const handleCancelDevRunPlan = async () => {
+    const pendingId = devRunPlan?.confirmationId;
+    setDevRunPlan(null);
+    if (pendingId && window.vortexDesktop?.devCancelRunPlan) {
+      await window.vortexDesktop.devCancelRunPlan(pendingId);
+    }
+  };
+
+  const handleConfirmDevRun = async (confirmationId: string) => {
+    const plan = devRunPlan;
+    setDevRunPlan(null);
+    const desktop = window.vortexDesktop;
+    if (!desktop?.isDesktop || !desktop.devStartRun || !plan) return;
+
+    devRunOutputRef.current = '';
+    devRunMetaRef.current = {
+      runId: null,
+      runtime: plan.runtime || null,
+      mode: plan.mode || 'run',
+      commandDisplay: plan.commandDisplay || '',
+      entryFile: plan.entryFile || '',
+      autoFixSent: false,
+    };
+
+    setDevRunState({
+      status: 'running',
+      runId: null,
+      runtime: plan.runtime || null,
+      mode: plan.mode || 'run',
+      commandDisplay: plan.commandDisplay || '',
+      entryFile: plan.entryFile || '',
+      logs: [],
+      exitCode: null,
+      durationMs: null,
+      missingRuntime: null,
+      errorText: '',
+    });
+
+    const startRes = await desktop.devStartRun(confirmationId);
+    if (!startRes.ok) {
+      if (startRes.missingRuntime && plan.runtime) {
+        setDevMissingRuntime(plan.runtime);
+      }
+      setDevRunState((prev) => ({
+        ...prev,
+        status: 'error',
+        missingRuntime: startRes.missingRuntime && plan.runtime ? plan.runtime : null,
+        errorText: startRes.error || 'Falha ao executar.',
+        logs: [{ type: 'stderr', text: startRes.error || 'Falha ao executar.' }],
+      }));
+      showToast(startRes.error || 'Falha ao executar comando.', 'error');
+      return;
+    }
+    devRunMetaRef.current.runId = startRes.runId || null;
+    setDevRunState((prev) => ({ ...prev, runId: startRes.runId || null }));
+  };
+
+  const handleStopDevRun = async () => {
+    if (!window.vortexDesktop?.devStopRun) return;
+    await window.vortexDesktop.devStopRun();
+  };
+
+  const handleClearDevConsole = () => {
+    devRunOutputRef.current = '';
+    setDevRunState({
+      status: 'idle',
+      runId: null,
+      runtime: null,
+      mode: null,
+      commandDisplay: '',
+      entryFile: '',
+      logs: [],
+      exitCode: null,
+      durationMs: null,
+      missingRuntime: null,
+      errorText: '',
+    });
+  };
+
+  const handleFixDevRunError = () => {
+    triggerAiErrorFix({
+      runtime: devRunState.runtime,
+      commandDisplay: devRunState.commandDisplay,
+      entryFile: devRunState.entryFile,
+      exitCode: devRunState.exitCode,
+      output: devRunOutputRef.current || devRunState.errorText,
+    });
+  };
+
+  const handleCheckMissingRuntimeAgain = async () => {
+    if (!devMissingRuntime || !window.vortexDesktop?.devCheckRuntimes) return;
+    setDevCheckingRuntime(true);
+    try {
+      const status = await window.vortexDesktop.devCheckRuntimes();
+      const target = devMissingRuntime === 'python' ? status.python : status.node;
+      if (target.installed) {
+        showToast(
+          `${devMissingRuntime === 'python' ? 'Python' : 'Node.js'} detectado (${target.version}).`
+        );
+        setDevMissingRuntime(null);
+      } else {
+        showToast(t.devMissingTitle(devMissingRuntime === 'python' ? 'Python' : 'Node.js'), 'error');
+      }
+    } finally {
+      setDevCheckingRuntime(false);
+    }
+  };
+
+  const handleOpenRuntimeDownload = (url: string) => {
+    if (window.vortexDesktop?.openExternal) {
+      void window.vortexDesktop.openExternal(url);
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleTogglePinConv = async (conv: Conversation) => {
+    setOpenConvMenuId(null);
     if (!user) return;
-    await deleteConversation(user.uid, convId);
-    setConversations((prev) => prev.filter((c) => c.id !== convId));
-    if (activeConvId === convId) {
+    const nextPinned = !conv.pinned;
+    setConversations((prev) =>
+      prev
+        .map((c) => (c.id === conv.id ? { ...c, pinned: nextPinned } : c))
+        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+    );
+    try {
+      await touchConversation(user.uid, conv.id, { pinned: nextPinned });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao fixar conversa.', 'error');
+    }
+  };
+
+  const handleStartRenameConv = (conv: Conversation) => {
+    setOpenConvMenuId(null);
+    setRenamingConvId(conv.id);
+    setRenameDraft(conv.title);
+  };
+
+  const handleCommitRenameConv = async (convId: string) => {
+    const trimmed = renameDraft.trim().slice(0, 120);
+    setRenamingConvId(null);
+    if (!user || !trimmed) return;
+    const existing = conversations.find((c) => c.id === convId);
+    if (!existing || existing.title === trimmed) return;
+    setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, title: trimmed } : c)));
+    try {
+      await touchConversation(user.uid, convId, { title: trimmed });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao renomear conversa.', 'error');
+    }
+  };
+
+  const handleRequestDeleteConv = (conv: Conversation) => {
+    setOpenConvMenuId(null);
+    setDeleteConfirmConv(conv);
+  };
+
+  const handleConfirmDeleteConv = async () => {
+    const target = deleteConfirmConv;
+    setDeleteConfirmConv(null);
+    if (!user || !target) return;
+    await deleteConversation(user.uid, target.id);
+    setConversations((prev) => prev.filter((c) => c.id !== target.id));
+    if (activeConvId === target.id) {
       setActiveConvId(null);
       setMessages([]);
+      lastTabConvIdRef.current[activeTab] = null;
     }
   };
 
@@ -1846,7 +3732,7 @@ function VortexWorkspace() {
   const activeConv = conversations.find((c) => c.id === activeConvId);
   const providerDisplay =
     profile.activeProvider === 'free_gemini'
-      ? 'Gratuito'
+      ? t.providerFree
       : profile.activeProvider === 'openai'
         ? 'ChatGPT'
         : profile.activeProvider === 'xai'
@@ -1856,6 +3742,29 @@ function VortexWorkspace() {
             : profile.activeProvider === 'groq'
               ? 'Groq'
               : 'OpenRouter';
+  const devBestChoice =
+    activeTab === 'dev'
+      ? pickStrongestModelForDev(
+          profile.activeProvider,
+          profile.activeModel,
+          profile.activeProvider === 'free_gemini'
+            ? []
+            : (apiKeys[profile.activeProvider as ApiKeyProviderId]?.items as Array<{
+                id: string;
+                name?: string;
+                hasVision?: boolean;
+              }>) || []
+        )
+      : null;
+  const displayedModelName = devBestChoice
+    ? activeModelRuntime && activeModelRuntime !== devBestChoice.model && profile.activeProvider === 'free_gemini'
+      ? `${activeModelRuntime}`
+      : devBestChoice.model
+    : profile.activeProvider === 'free_gemini'
+      ? activeModelRuntime && activeModelRuntime !== profile.activeModel
+        ? `${profile.activeModel} (${activeModelRuntime})`
+        : profile.activeModel
+      : profile.activeModel;
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#0F1012] text-[#F2F3F5]">
@@ -1889,54 +3798,201 @@ function VortexWorkspace() {
           </button>
         </div>
 
-        <div className="px-3 pb-3">
+        {/* Chat / Dev Mode Tabs */}
+        <div className="px-3 pb-2.5">
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#23262D] bg-[#0F1012] p-1">
+            <button
+              type="button"
+              onClick={() => handleSwitchTab('chat')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'chat'
+                  ? 'bg-[#22252C] text-white'
+                  : 'text-[#8C94A0] hover:text-white'
+              }`}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>{t.tabChatMode}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchTab('dev')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'dev'
+                  ? 'bg-[#E53935]/18 text-[#FCA5A5]'
+                  : 'text-[#8C94A0] hover:text-white'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span>{t.tabDevMode}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* + Button with Dropdown (New chat / Create project) */}
+        <div ref={plusMenuRef} className="relative px-3 pb-3">
           <button
             type="button"
-            onClick={handleNewChat}
-            className="flex w-full items-center gap-2 rounded-lg border border-[#2B2E36] bg-[#1B1D22] px-3 py-2 text-xs font-medium text-[#F2F3F5] transition-colors hover:border-[#3A3E48] hover:bg-[#23262D]"
+            onClick={() => setPlusMenuOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 rounded-lg border border-[#2B2E36] bg-[#1B1D22] px-3 py-2 text-xs font-medium text-[#F2F3F5] transition-colors hover:border-[#3A3E48] hover:bg-[#23262D]"
           >
-            <Plus className="h-4 w-4" />
-            <span>Nova conversa</span>
+            <span className="flex items-center gap-2">
+              <Plus className="h-4 w-4 text-[#E53935]" />
+              <span>{activeTab === 'dev' ? t.createProject : t.newChat}</span>
+            </span>
+            <ChevronDown className="h-3.5 w-3.5 text-[#7E8794]" />
           </button>
+
+          {plusMenuOpen && (
+            <div className="absolute left-3 right-3 top-full z-50 mt-1 overflow-hidden rounded-xl border border-[#2B2E36] bg-[#181A1F] p-1 shadow-2xl">
+              <button
+                type="button"
+                onClick={handleNewChat}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[#DCE0E8] transition-colors hover:bg-[#23262D] hover:text-white"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-[#8E96A4]" />
+                <span>{t.newChat}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCreateProject()}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[#FCA5A5] transition-colors hover:bg-[#E53935]/15 hover:text-white"
+              >
+                <FolderPlus className="h-3.5 w-3.5 text-[#E53935]" />
+                <span>{t.createProject}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto px-3 pb-3">
-          <p className="mb-2 px-2 text-[11px] font-medium text-[#6C7482]">Conversas</p>
-          {loadingData ? (
-            <div className="space-y-2 px-2">
-              <div className="h-7 animate-pulse rounded-md bg-[#1C1E23]" />
-              <div className="h-7 animate-pulse rounded-md bg-[#1C1E23]" />
-            </div>
-          ) : conversations.length === 0 ? (
-            <p className="px-2 text-xs text-[#6C7482]">Suas conversas aparecerão aqui.</p>
-          ) : (
-            <div className="space-y-0.5">
-              {conversations.map((conv) => (
-                <div
-                  key={conv.id}
-                  onClick={() => {
-                    setActiveConvId(conv.id);
-                    setSidebarOpen(false);
-                  }}
-                  className={`group flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors ${
-                    conv.id === activeConvId
-                      ? 'bg-[#22252C] text-white'
-                      : 'text-[#9AA2AE] hover:bg-[#1A1C21] hover:text-[#E4E7EC]'
-                  }`}
-                >
-                  <span className="truncate pr-2">{conv.title}</span>
-                  <button
-                    type="button"
-                    onClick={(e) => void handleDeleteConv(e, conv.id)}
-                    className="opacity-0 transition-opacity hover:text-[#FCA5A5] group-hover:opacity-100"
-                    title="Apagar conversa"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+          <p className="mb-2 px-2 text-[11px] font-medium text-[#6C7482]">
+            {activeTab === 'dev' ? t.tabDevMode : t.conversations}
+          </p>
+          {(() => {
+            const visibleConvs = conversations
+              .filter((c) => (c.mode === 'dev' ? 'dev' : 'chat') === activeTab)
+              .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+
+            if (loadingData) {
+              return (
+                <div className="space-y-2 px-2">
+                  <div className="h-7 animate-pulse rounded-md bg-[#1C1E23]" />
+                  <div className="h-7 animate-pulse rounded-md bg-[#1C1E23]" />
                 </div>
-              ))}
-            </div>
-          )}
+              );
+            }
+            if (visibleConvs.length === 0) {
+              return <p className="px-2 text-xs text-[#6C7482]">{t.noConversations}</p>;
+            }
+            return (
+              <div className="space-y-0.5">
+                {visibleConvs.map((conv) => {
+                  const isRenaming = renamingConvId === conv.id;
+                  const menuOpen = openConvMenuId === conv.id;
+                  return (
+                    <div
+                      key={conv.id}
+                      data-conv-menu-root
+                      onClick={() => {
+                        if (isRenaming) return;
+                        setActiveConvId(conv.id);
+                        lastTabConvIdRef.current[activeTab] = conv.id;
+                        setSidebarOpen(false);
+                      }}
+                      className={`group relative flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs transition-colors ${
+                        conv.id === activeConvId
+                          ? 'bg-[#22252C] text-white'
+                          : 'text-[#9AA2AE] hover:bg-[#1A1C21] hover:text-[#E4E7EC]'
+                      }`}
+                    >
+                      {isRenaming ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleCommitRenameConv(conv.id);
+                            } else if (e.key === 'Escape') {
+                              setRenamingConvId(null);
+                            }
+                          }}
+                          onBlur={() => void handleCommitRenameConv(conv.id)}
+                          className="w-full rounded bg-[#0F1012] px-1.5 py-0.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-[#E53935]"
+                        />
+                      ) : (
+                        <>
+                          <span className="flex min-w-0 items-center gap-1.5 pr-1.5">
+                            {conv.pinned && (
+                              <Pin className="h-3 w-3 shrink-0 text-[#E53935]" />
+                            )}
+                            <span className="truncate">{conv.title}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenConvMenuId((prev) => (prev === conv.id ? null : conv.id));
+                            }}
+                            aria-label={t.convMenuAria}
+                            className={`shrink-0 rounded p-0.5 text-[#8C94A0] transition-opacity hover:bg-[#2B2E36] hover:text-white ${
+                              menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                            }`}
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+
+                      {menuOpen && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-1 top-full z-50 mt-1 w-36 overflow-hidden rounded-xl border border-[#2B2E36] bg-[#181A1F] p-1 shadow-2xl"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void handleTogglePinConv(conv)}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[#DCE0E8] hover:bg-[#23262D] hover:text-white"
+                          >
+                            {conv.pinned ? (
+                              <>
+                                <PinOff className="h-3.5 w-3.5 text-[#8E96A4]" />
+                                <span>{t.convUnpin}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Pin className="h-3.5 w-3.5 text-[#E53935]" />
+                                <span>{t.convPin}</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartRenameConv(conv)}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[#DCE0E8] hover:bg-[#23262D] hover:text-white"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-[#8E96A4]" />
+                            <span>{t.convRename}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteConv(conv)}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[#FCA5A5] hover:bg-[#E53935]/15 hover:text-white"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[#E53935]" />
+                            <span>{t.convDelete}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
 
         <div className="space-y-1 border-t border-[#23262D] p-3">
@@ -1949,7 +4005,7 @@ function VortexWorkspace() {
             className="flex w-full items-center gap-2.5 rounded-lg bg-[#E53935]/12 px-3 py-2 text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#E53935]/20 hover:text-white"
           >
             <Phone className="h-4 w-4 text-[#E53935]" />
-            <span>Ligar para a IA</span>
+            <span>{t.callAi}</span>
           </button>
           <button
             type="button"
@@ -1958,7 +4014,7 @@ function VortexWorkspace() {
           >
             <span className="flex items-center gap-2.5">
               <History className="h-4 w-4" />
-              <span>Histórico de ações</span>
+              <span>{t.actionHistory}</span>
             </span>
             {actionHistory.length > 0 && (
               <span className="rounded bg-[#22252C] px-1.5 py-0.5 text-[10px] text-[#C8CDD6]">
@@ -1975,7 +4031,7 @@ function VortexWorkspace() {
             className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#9AA2AE] transition-colors hover:bg-[#1B1D22] hover:text-white"
           >
             <MousePointer2 className="h-4 w-4" />
-            <span>Cursores</span>
+            <span>{t.cursors}</span>
           </button>
           <button
             type="button"
@@ -1986,7 +4042,7 @@ function VortexWorkspace() {
             className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#9AA2AE] transition-colors hover:bg-[#1B1D22] hover:text-white"
           >
             <Puzzle className="h-4 w-4" />
-            <span>Baixar extensão</span>
+            <span>{t.downloadExtension}</span>
           </button>
           {isAdmin && (
             <button
@@ -1998,7 +4054,7 @@ function VortexWorkspace() {
               className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#E53935]/12 hover:text-white"
             >
               <Shield className="h-4 w-4 text-[#E53935]" />
-              <span>Painel Admin</span>
+              <span>{t.adminPanel}</span>
             </button>
           )}
           <button
@@ -2010,20 +4066,20 @@ function VortexWorkspace() {
             className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#9AA2AE] transition-colors hover:bg-[#1B1D22] hover:text-white"
           >
             <Settings className="h-4 w-4" />
-            <span>Configurações</span>
+            <span>{t.settings}</span>
           </button>
 
           <div className="mt-2 flex items-center justify-between border-t border-[#20232A] px-2 pt-2.5">
             <div className="min-w-0">
               <p className="truncate text-xs font-medium text-[#DCE0E8]">
-                {profile.displayName || 'Senhor'}
+                {profile.displayName || t.userLabel}
               </p>
               <p className="truncate text-[11px] text-[#6C7482]">{user.email}</p>
             </div>
             <button
               type="button"
               onClick={() => void signOut(auth)}
-              title="Sair da conta"
+              title={t.signOut}
               className="rounded-md p-1.5 text-[#7E8794] hover:bg-[#1E2026] hover:text-white"
             >
               <LogOut className="h-4 w-4" />
@@ -2040,7 +4096,7 @@ function VortexWorkspace() {
               type="button"
               onClick={() => setSidebarOpen(true)}
               className="rounded-md p-1.5 text-[#9AA2AE] hover:bg-[#1B1D22] hover:text-white md:hidden"
-              aria-label="Abrir menu"
+              aria-label={t.openMenu}
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -2048,15 +4104,38 @@ function VortexWorkspace() {
               <h1 className="truncate font-display text-sm font-semibold text-white">
                 {activeConv?.title || 'Vortex Code'}
               </h1>
-              <p className="truncate text-[11px] text-[#7E8794]">
-                {providerDisplay} · {profile.activeModel} ·{' '}
-                {profile.activeModelHasVision ? 'Com visão' : 'Sem visão'}
-                {liveScreenActive ? ' · Tela ao vivo' : ''}
+              <p className="truncate text-[11px] text-[#8C94A0]">
+                <span className="font-medium text-[#DCE0E8]">{displayedModelName}</span> · {providerDisplay} ·{' '}
+                {profile.activeModelHasVision ? t.withVision : t.noVision}
+                {liveScreenActive ? ` · ${t.liveScreenShort}` : ''}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isDesktopElectron() && musicStatusLabel && (
+              <span
+                className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 md:inline-flex max-w-[200px] ${
+                  musicStatusLabel === 'Tocando'
+                    ? 'border-[#1DB954]/40 bg-[#052E16]/50 text-[#86EFAC]'
+                    : 'border-[#3B404C] bg-[#16171A] text-[#DCE0E8]'
+                }`}
+                title={currentMusicState?.title || musicStatusLabel}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full shrink-0 ${
+                    musicStatusLabel === 'Tocando'
+                      ? 'bg-[#4ADE80]'
+                      : 'animate-pulse bg-[#E53935]'
+                  }`}
+                />
+                <span className="truncate">
+                  {musicStatusLabel === 'Tocando' && currentMusicState?.title
+                    ? `Tocando: ${currentMusicState.title}`
+                    : musicStatusLabel}
+                </span>
+              </span>
+            )}
             {isDesktopElectron() && (
               <button
                 type="button"
@@ -2065,32 +4144,68 @@ function VortexWorkspace() {
                   setSettingsOpen(true);
                 }}
                 title={
-                  extensionConnected
-                    ? 'Extensão Vortex Code Bridge conectada'
-                    : 'Extensão desconectada — clique para ver como instalar'
+                  extensionConnected && extensionNeedsReload
+                    ? `Extensão v${extensionConnectedVersion} desatualizada — recarregue para v${EXTENSION_VERSION}`
+                    : extensionConnected
+                      ? `Extensão Vortex Code Bridge v${extensionConnectedVersion || EXTENSION_VERSION} conectada`
+                      : 'Extensão desconectada — clique para ver como instalar'
                 }
                 className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:inline-flex ${
-                  extensionConnected
-                    ? 'border-[#16A34A]/40 bg-[#052E16]/50 text-[#86EFAC] hover:bg-[#052E16]/80'
-                    : 'border-[#E53935]/40 bg-[#2A1214]/50 text-[#FCA5A5] hover:bg-[#2A1214]/80'
+                  extensionConnected && extensionNeedsReload
+                    ? 'border-[#F59E0B]/50 bg-[#2E210A]/70 text-[#FCD34D] hover:bg-[#2E210A]'
+                    : extensionConnected
+                      ? 'border-[#16A34A]/40 bg-[#052E16]/50 text-[#86EFAC] hover:bg-[#052E16]/80'
+                      : 'border-[#E53935]/40 bg-[#2A1214]/50 text-[#FCA5A5] hover:bg-[#2A1214]/80'
                 }`}
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    extensionConnected ? 'bg-[#4ADE80]' : 'bg-[#F87171]'
+                    extensionConnected && extensionNeedsReload
+                      ? 'bg-[#FBBF24]'
+                      : extensionConnected
+                        ? 'bg-[#4ADE80]'
+                        : 'bg-[#F87171]'
                   }`}
                 />
-                <span>{extensionConnected ? 'Extensão' : 'Extensão off'}</span>
+                <span>
+                  {extensionConnected && extensionNeedsReload
+                    ? `Recarregar v${EXTENSION_VERSION}`
+                    : extensionConnected
+                      ? `Extensão v${extensionConnectedVersion || EXTENSION_VERSION}`
+                      : 'Extensão off'}
+                </span>
               </button>
+            )}
+            {activeTab === 'dev' && devProject && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenDevPreview()}
+                  disabled={devProject.files.every((f) => f.isDirectory)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>{t.devPreviewButton}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadDevZip()}
+                  disabled={devZipLoading || devProject.files.every((f) => f.isDirectory)}
+                  className="hidden items-center gap-1.5 rounded-lg border border-[#272A32] bg-[#16171A] px-3 py-1.5 text-xs font-medium text-[#DCE0E8] transition-colors hover:text-white disabled:opacity-40 whitespace-nowrap shrink-0 md:inline-flex"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t.devDownloadCodeZip}</span>
+                </button>
+              </>
             )}
             <button
               type="button"
               onClick={() => setActionHistoryOpen(true)}
               className="hidden items-center gap-1.5 rounded-lg border border-[#272A32] bg-[#16171A] px-3 py-1.5 text-xs font-medium text-[#9AA2AE] transition-colors hover:text-white whitespace-nowrap shrink-0 sm:inline-flex"
-              title="Abrir histórico de ações no PC"
+              title={t.actionHistory}
             >
               <History className="h-3.5 w-3.5" />
-              <span>Ações</span>
+              <span>{t.actionsBtn}</span>
             </button>
             <button
               type="button"
@@ -2106,7 +4221,7 @@ function VortexWorkspace() {
               }`}
             >
               <Monitor className="h-3.5 w-3.5" />
-              <span>{profile.floatingPanelEnabled ? 'Painel ativo' : 'Painel'}</span>
+              <span>{profile.floatingPanelEnabled ? t.panelActive : t.panel}</span>
             </button>
             <button
               type="button"
@@ -2117,7 +4232,7 @@ function VortexWorkspace() {
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] whitespace-nowrap shrink-0"
             >
               <Phone className="h-3.5 w-3.5" />
-              <span>Ligar</span>
+              <span>{t.callBtn}</span>
             </button>
           </div>
         </header>
@@ -2128,22 +4243,54 @@ function VortexWorkspace() {
           </div>
         )}
 
-        {/* Messages */}
+        {activeTab === 'dev' && !devProject && (
+          <div className="flex items-center justify-between gap-3 border-b border-[#23262D] bg-[#131418] px-4 py-2 text-xs text-[#9AA2AE] md:px-6">
+            <span className="truncate">{t.devNoFolderBanner}</span>
+            <button
+              type="button"
+              onClick={() => void handleCreateProject()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#DC2626] whitespace-nowrap shrink-0"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>{t.createProject}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Messages + Optional Dev Project Split Panel */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-8">
           <div className="mx-auto w-full max-w-[820px]">
             {messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 text-center">
-                <VortexLogoMark className="mb-5 h-12 w-12" />
+                {activeTab === 'dev' ? (
+                  <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#2B2E36] bg-[#16171B]">
+                    <Code2 className="h-6 w-6 text-[#E53935]" />
+                  </div>
+                ) : (
+                  <VortexLogoMark className="mb-5 h-12 w-12" />
+                )}
                 <h2 className="font-display text-2xl font-semibold tracking-tight text-white">
-                  Às suas ordens, senhor.
+                  {activeTab === 'dev' ? t.devWelcomeTitle : t.welcomeTitle}
                 </h2>
                 <p className="mt-2 max-w-md text-sm text-[#8E96A4]">
-                  Envie arquivos, imagens, ative a câmera verde no painel flutuante para eu ver sua
-                  tela ao vivo, ou clique em Ligar para falar direto comigo.
+                  {activeTab === 'dev' ? t.devWelcomeSubtitle : t.welcomeSubtitle}
                 </p>
 
+                {activeTab === 'dev' && !devProject && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateProject()}
+                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#E53935] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
+                  >
+                    <FolderPlus className="h-4 w-4" />
+                    <span>{t.createProject}</span>
+                  </button>
+                )}
+
                 <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {QUICK_SUGGESTIONS.map((item) => (
+                  {(activeTab === 'dev' ? t.devQuickSuggestions : t.quickSuggestions).map((item) => (
                     <button
                       key={item}
                       type="button"
@@ -2165,7 +4312,7 @@ function VortexWorkspace() {
                       className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                     >
                       <div className="mb-1 flex items-center gap-2 px-1 text-[11px] text-[#6E7785]">
-                        <span>{isUser ? 'Senhor' : 'Vortex Code'}</span>
+                        <span>{isUser ? t.userLabel : 'Vortex Code'}</span>
                         {msg.hasAttachment && msg.attachmentName && (
                           <span>· {msg.attachmentName}</span>
                         )}
@@ -2186,7 +4333,7 @@ function VortexWorkspace() {
                         </div>
                       ) : (
                         <div className="w-full max-w-[96%] py-0.5">
-                          {(msg.streaming ||
+                          {((msg.streaming && Boolean(msg.liveStatus)) ||
                             (msg.activityLog && msg.activityLog.length > 0) ||
                             Boolean(msg.thoughtSummary)) && (
                             <div className="mb-2.5 rounded-xl border border-[#23262F] bg-[#131519]">
@@ -2212,10 +4359,10 @@ function VortexWorkspace() {
                                   )}
                                   <span className="truncate font-medium">
                                     {msg.streaming
-                                      ? msg.liveStatus || 'Pensando...'
+                                      ? msg.liveStatus || t.thinking
                                       : msg.sources && msg.sources.length > 0
-                                        ? `Pesquisou na web (${msg.sources.length} fontes)`
-                                        : 'Etapas concluídas'}
+                                        ? t.searchedWeb(msg.sources.length)
+                                        : t.stepsDone}
                                   </span>
                                 </span>
                                 {expandedThoughtIds[msg.id] ? (
@@ -2246,11 +4393,328 @@ function VortexWorkspace() {
                             </div>
                           )}
 
-                          {msg.content ? (
-                            <MessageContent content={msg.content} sources={msg.sources} />
+                          {msg.isError ? (
+                            <div className="rounded-xl border border-[#5B2326] bg-[#211214] px-4 py-3 text-xs text-[#FCA5A5]">
+                              <p className="leading-relaxed">{msg.content}</p>
+                              {msg.failedPrompt && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const retryText = msg.failedPrompt || '';
+                                    setMessages((prev) => prev.filter((item) => item.id !== msg.id));
+                                    void sendMessageCore(retryText);
+                                  }}
+                                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  <span>{t.retry}</span>
+                                </button>
+                              )}
+                            </div>
+                          ) : msg.content ? (
+                            <MessageContent
+                              content={
+                                activeTab === 'dev'
+                                  ? stripCodeBlocksForDevChat(msg.content)
+                                  : msg.content
+                              }
+                              sources={msg.sources}
+                            />
+                          ) : msg.streaming ? (
+                            <div className="flex items-center gap-1.5 py-2" aria-label={t.thinking}>
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#E53935]" />
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#E53935]/70 [animation-delay:150ms]" />
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#E53935]/40 [animation-delay:300ms]" />
+                            </div>
                           ) : null}
 
-                          {!msg.streaming && msg.content && (
+                          {/* Dev mode: live progress checklist (no code, no file tree in chat) */}
+                          {msg.devProgress && msg.devProgress.length > 0 && (
+                            <div className="mt-3 rounded-xl border border-[#23262F] bg-[#131519] px-3.5 py-2.5">
+                              <div className="space-y-1.5">
+                                {msg.devProgress.map((step, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="flex items-center gap-2 text-xs"
+                                  >
+                                    {step.status === 'done' ? (
+                                      <Check className="h-3.5 w-3.5 shrink-0 text-[#4ADE80]" />
+                                    ) : step.status === 'error' ? (
+                                      <X className="h-3.5 w-3.5 shrink-0 text-[#F87171]" />
+                                    ) : (
+                                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E53935]" />
+                                    )}
+                                    <span
+                                      className={
+                                        step.status === 'done'
+                                          ? 'text-[#C8CDD6]'
+                                          : step.status === 'error'
+                                            ? 'text-[#FCA5A5]'
+                                            : 'text-white font-medium'
+                                      }
+                                    >
+                                      {step.label}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Dev mode: Project Completion Card with Visualizar, Abrir no navegador (127.0.0.1), ZIP & visual review */}
+                          {msg.devProjectCard && (
+                            <div className="mt-3 rounded-2xl border border-[#282C36] bg-[#14161B] p-4 shadow-lg">
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex min-w-0 items-center gap-3">
+                                  <div
+                                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                                      msg.devProjectCard.compiledOk
+                                        ? 'bg-[#16A34A]/15 text-[#4ADE80]'
+                                        : 'bg-[#E53935]/15 text-[#FCA5A5]'
+                                    }`}
+                                  >
+                                    <FolderOpen className="h-5 w-5" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="truncate text-sm font-semibold text-white">
+                                      {msg.devProjectCard.projectName}
+                                    </p>
+                                    <p className="text-[11.5px] text-[#8E96A4]">
+                                      {msg.devProjectCard.compiledOk
+                                        ? t.devProjectReadyLabel
+                                        : t.devProjectErrorLabel}{' '}
+                                      · {t.devProjectFilesCount(msg.devProjectCard.fileCount)}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                  {msg.devProjectCard.compiledOk ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleOpenDevPreview(false, msg.id)}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
+                                      >
+                                        <Eye className="h-3.5 w-3.5" />
+                                        <span>{t.devPreviewButton}</span>
+                                      </button>
+                                      {window.vortexDesktop?.isDesktop && (
+                                        devPreviewServerStatus.running ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleStopDevPreviewServer()}
+                                            disabled={devPreviewServerLoading}
+                                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#7F1D1D] bg-[#2D1416] px-3 py-2 text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#3F1A1D] disabled:opacity-40"
+                                          >
+                                            <Square className="h-3 w-3 fill-current" />
+                                            <span>{t.devStopServer}</span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleStartDevPreviewServer()}
+                                            disabled={devPreviewServerLoading}
+                                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2D313B] bg-[#1C1F26] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#252932] disabled:opacity-40"
+                                          >
+                                            <ExternalLink className="h-3.5 w-3.5" />
+                                            <span>{t.devOpenInBrowser}</span>
+                                          </button>
+                                        )
+                                      )}
+                                    </>
+                                  ) : msg.devProjectCard.missingNode ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOfferInstallNode(msg.id)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
+                                    >
+                                      <span>{t.devInstallNodeBtn}</span>
+                                    </button>
+                                  ) : msg.devProjectCard.needsPackageConfirmation ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOpenDevPreview(true, msg.id)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
+                                    >
+                                      <PackageCheck className="h-3.5 w-3.5" />
+                                      <span>{t.devConfirmPackagesBtn}</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleFixPreviewError(
+                                          msg.devProjectCard?.compileError ||
+                                            'Erro de compilação no projeto.'
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
+                                    >
+                                      <Sparkles className="h-3.5 w-3.5" />
+                                      <span>{t.devFixButton}</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDownloadDevZip()}
+                                    disabled={devZipLoading}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#2D313B] bg-[#1C1F26] px-3.5 py-2 text-xs font-medium text-[#E4E7EC] transition-colors hover:bg-[#252932] hover:text-white disabled:opacity-40"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    <span>{t.devDownloadCodeZip}</span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              {devPreviewServerStatus.running && devPreviewServerStatus.url && (
+                                <p className="mt-2.5 flex items-center gap-1.5 text-[11px] text-[#4ADE80]">
+                                  <Globe className="h-3.5 w-3.5 shrink-0" />
+                                  <span>{t.devServerActive(devPreviewServerStatus.url)}</span>
+                                </p>
+                              )}
+
+                              {msg.devProjectCard.needsPackageConfirmation &&
+                                msg.devProjectCard.unknownPackages &&
+                                msg.devProjectCard.unknownPackages.length > 0 && (
+                                  <div className="mt-3 rounded-lg border border-[#5B4523] bg-[#211A12] px-3 py-2 text-xs text-[#FDE68A]">
+                                    {t.devUnknownPackagesNotice(
+                                      msg.devProjectCard.unknownPackages.join(', ')
+                                    )}
+                                  </div>
+                                )}
+
+                              {!msg.devProjectCard.compiledOk &&
+                                msg.devProjectCard.compileError &&
+                                !msg.devProjectCard.needsPackageConfirmation && (
+                                  <div className="mt-3 rounded-lg border border-[#5B2326] bg-[#211214] px-3 py-2 text-xs text-[#FCA5A5]">
+                                    {msg.devProjectCard.compileError}
+                                  </div>
+                                )}
+
+                              {msg.devProjectCard.compiledOk &&
+                                (msg.devProjectCard.desktopScreenshot ||
+                                  msg.devProjectCard.mobileScreenshot) && (
+                                  <div className="mt-3 border-t border-[#222630] pt-3">
+                                    <p className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-[#9AA2AE]">
+                                      <Images className="h-3.5 w-3.5 text-[#4ADE80]" />
+                                      <span>{t.devReviewScreenshotsLabel}</span>
+                                    </p>
+                                    <div className="flex flex-wrap items-start gap-2.5">
+                                      {msg.devProjectCard.desktopScreenshot && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleOpenDevPreview(false, msg.id)}
+                                          className="group overflow-hidden rounded-lg border border-[#2A2D36] bg-[#0D0E11] text-left transition-colors hover:border-[#E53935]"
+                                        >
+                                          <img
+                                            src={msg.devProjectCard.desktopScreenshot}
+                                            alt={t.devPreviewDesktop}
+                                            className="h-20 w-36 object-cover object-top"
+                                          />
+                                          <span className="block px-2 py-1 text-[10px] text-[#9AA2AE] group-hover:text-white">
+                                            {t.devPreviewDesktop}
+                                          </span>
+                                        </button>
+                                      )}
+                                      {msg.devProjectCard.mobileScreenshot && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleOpenDevPreview(false, msg.id)}
+                                          className="group overflow-hidden rounded-lg border border-[#2A2D36] bg-[#0D0E11] text-left transition-colors hover:border-[#E53935]"
+                                        >
+                                          <img
+                                            src={msg.devProjectCard.mobileScreenshot}
+                                            alt={t.devPreviewMobile}
+                                            className="h-20 w-14 object-cover object-top"
+                                          />
+                                          <span className="block px-1.5 py-1 text-[10px] text-[#9AA2AE] group-hover:text-white">
+                                            {t.devPreviewMobile}
+                                          </span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                            </div>
+                          )}
+
+                          {/* Show file change summary only outside Dev card flow */}
+                          {activeTab !== 'dev' && msg.devChanges && msg.devChanges.length > 0 && (
+                            <div className="mt-3 overflow-hidden rounded-xl border border-[#252830] bg-[#131519]">
+                              <div className="flex items-center justify-between border-b border-[#20232C] px-3 py-2 text-[11px] font-medium text-[#C8CDD6]">
+                                <span className="flex items-center gap-1.5">
+                                  <FileCode2 className="h-3.5 w-3.5 text-[#E53935]" />
+                                  <span>{t.devFilesChangedTitle(msg.devChanges.length)}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadDevZip()}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#FCA5A5] hover:text-white"
+                                >
+                                  <Download className="h-3 w-3" />
+                                  <span>{t.devDownloadZip}</span>
+                                </button>
+                              </div>
+                              <div className="divide-y divide-[#1D2028]">
+                                {msg.devChanges.map((ch) => (
+                                  <button
+                                    key={ch.path}
+                                    type="button"
+                                    onClick={() => {
+                                      setDevLatestChanges((prev) => ({ ...prev, [ch.path]: ch }));
+                                      setDevSelectedPath(ch.path);
+                                      setDevSelectedContent(ch.afterContent || ch.beforeContent);
+                                      setDevViewMode('diff');
+                                      setDevPanelOpen(true);
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-[#1B1E24]"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <span
+                                        className={`shrink-0 text-[10px] font-medium ${
+                                          ch.error
+                                            ? 'text-[#F87171]'
+                                            : ch.action === 'create'
+                                              ? 'text-[#4ADE80]'
+                                              : ch.action === 'delete'
+                                                ? 'text-[#F87171]'
+                                                : 'text-[#FCD34D]'
+                                        }`}
+                                      >
+                                        {ch.error
+                                          ? '!'
+                                          : ch.action === 'create'
+                                            ? t.devCreatedLabel
+                                            : ch.action === 'delete'
+                                              ? t.devDeletedLabel
+                                              : t.devEditedLabel}
+                                      </span>
+                                      <span className="truncate font-mono text-[11.5px] text-[#E4E7EC]">
+                                        {ch.path}
+                                      </span>
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums">
+                                      {ch.error ? (
+                                        <span className="text-[#F87171]">{ch.error}</span>
+                                      ) : (
+                                        <>
+                                          {ch.addedLines > 0 && (
+                                            <span className="text-[#4ADE80]">+{ch.addedLines}</span>
+                                          )}
+                                          {ch.removedLines > 0 && (
+                                            <span className="ml-1.5 text-[#F87171]">-{ch.removedLines}</span>
+                                          )}
+                                        </>
+                                      )}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {!msg.streaming && !msg.isError && msg.content && (
                             <div className="mt-2.5 flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
@@ -2260,12 +4724,12 @@ function VortexWorkspace() {
                                 {copiedMsgId === msg.id ? (
                                   <>
                                     <Check className="h-3 w-3 text-[#4ADE80]" />
-                                    <span className="text-[#86EFAC]">Copiado</span>
+                                    <span className="text-[#86EFAC]">{t.copied}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Copy className="h-3 w-3" />
-                                    <span>Copiar resposta</span>
+                                    <span>{t.copy}</span>
                                   </>
                                 )}
                               </button>
@@ -2281,12 +4745,12 @@ function VortexWorkspace() {
                                 {speakingMsgId === msg.id ? (
                                   <>
                                     <Square className="h-3 w-3 fill-current" />
-                                    <span>Parar voz</span>
+                                    <span>{t.stopVoice}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Volume2 className="h-3 w-3" />
-                                    <span>Ouvir</span>
+                                    <span>{t.listen}</span>
                                   </>
                                 )}
                               </button>
@@ -2294,84 +4758,103 @@ function VortexWorkspace() {
                           )}
 
                           {msg.actionType && msg.actionStatus !== 'none' && (
-                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#2A2D35] bg-[#141518] px-3.5 py-2.5 text-xs">
-                              <div className="flex items-center gap-2 text-[#C8CDD6]">
-                                {msg.actionStatus === 'executed' ? (
-                                  <Check className="h-4 w-4 text-[#4ADE80]" />
-                                ) : msg.actionStatus === 'running' ? (
-                                  <Loader2 className="h-4 w-4 animate-spin text-[#7DD3FC]" />
-                                ) : (
-                                  <ShieldAlert className="h-4 w-4 text-[#E53935]" />
-                                )}
-                                <span className="font-medium">{msg.actionTitle}</span>
-                                <span className="text-[#7E8794]">
-                                  ·{' '}
-                                  {msg.actionStatus === 'pending'
-                                    ? 'Aguardando confirmação'
-                                    : msg.actionStatus === 'running'
-                                      ? 'Executando...'
-                                      : msg.actionStatus === 'executed'
-                                        ? 'Executado'
-                                        : msg.actionStatus === 'stopped'
-                                          ? 'Parado'
-                                          : msg.actionStatus === 'blocked'
-                                            ? 'Bloqueado por segurança'
-                                            : msg.actionStatus === 'denied'
-                                              ? 'Cancelado'
-                                              : msg.actionStatus === 'failed'
-                                                ? 'Falhou'
-                                                : 'Autorizado'}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                {msg.actionStatus === 'running' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleStopEverything()}
-                                    className="inline-flex items-center gap-1 rounded-md border border-[#E53935]/60 bg-[#E53935]/15 px-2.5 py-1 font-medium text-[#FCA5A5] hover:bg-[#E53935]/25"
-                                  >
-                                    <Square className="h-3 w-3 fill-current" />
-                                    <span>Parar</span>
-                                  </button>
-                                )}
-                                {msg.actionStatus === 'pending' && activeConvId && (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      const actionObj: VortexAction = {
-                                        type: msg.actionType as VortexAction['type'],
-                                        title: msg.actionTitle,
-                                        payload: msg.actionPayload,
-                                      };
-                                      let confirmationId: string | undefined;
-                                      const norm = normalizeExecutorActionClient(actionObj);
-                                      if (
-                                        norm &&
-                                        (norm.type === 'run_command' ||
-                                          norm.type === 'shutdown' ||
-                                          norm.type === 'restart') &&
-                                        window.vortexDesktop?.prepareAction
-                                      ) {
-                                        const prep = await window.vortexDesktop.prepareAction({ action: norm });
-                                        if (!prep.ok && prep.blocked) {
-                                          showToast(prep.error || 'Ação bloqueada.', 'error');
-                                          return;
+                            <div className="mt-3 overflow-hidden rounded-xl border border-[#2A2D35] bg-[#141518] text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                                <div className="flex items-center gap-2 text-[#C8CDD6]">
+                                  {msg.actionStatus === 'executed' ? (
+                                    <Check className="h-4 w-4 text-[#4ADE80]" />
+                                  ) : msg.actionStatus === 'running' ? (
+                                    <Loader2 className="h-4 w-4 animate-spin text-[#7DD3FC]" />
+                                  ) : (
+                                    <ShieldAlert className="h-4 w-4 text-[#E53935]" />
+                                  )}
+                                  <span className="font-medium">{msg.actionTitle}</span>
+                                  <span className="text-[#7E8794]">
+                                    ·{' '}
+                                    {msg.actionStatus === 'pending'
+                                      ? 'Aguardando confirmação'
+                                      : msg.actionStatus === 'running'
+                                        ? actionLiveProgress
+                                          ? `${actionLiveProgress.status === 'verifying' ? 'Verificando e abrindo...' : 'Executando...'} (${Math.max(1, Math.floor(actionLiveProgress.elapsedMs / 1000))}s)`
+                                          : 'Executando...'
+                                        : msg.actionStatus === 'executed'
+                                          ? 'Executado'
+                                          : msg.actionStatus === 'stopped'
+                                            ? 'Parado'
+                                            : msg.actionStatus === 'blocked'
+                                              ? 'Bloqueado por segurança'
+                                              : msg.actionStatus === 'denied'
+                                                ? 'Cancelado'
+                                                : msg.actionStatus === 'failed'
+                                                  ? 'Falhou'
+                                                  : 'Autorizado'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {msg.actionStatus === 'running' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleStopEverything()}
+                                      className="inline-flex items-center gap-1 rounded-md border border-[#E53935]/60 bg-[#E53935]/15 px-2.5 py-1 font-medium text-[#FCA5A5] hover:bg-[#E53935]/25"
+                                    >
+                                      <Square className="h-3 w-3 fill-current" />
+                                      <span>Parar</span>
+                                    </button>
+                                  )}
+                                  {msg.actionStatus === 'pending' && activeConvId && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const actionObj: VortexAction = {
+                                          type: msg.actionType as VortexAction['type'],
+                                          title: msg.actionTitle,
+                                          payload: msg.actionPayload,
+                                        };
+                                        let confirmationId: string | undefined;
+                                        let safetyInfo: VortexAction['safety'] | undefined;
+                                        const norm = normalizeExecutorActionClient(actionObj);
+                                        if (
+                                          norm &&
+                                          (norm.type === 'run_command' ||
+                                            norm.type === 'shutdown' ||
+                                            norm.type === 'restart') &&
+                                          window.vortexDesktop?.prepareAction
+                                        ) {
+                                          const prep = await window.vortexDesktop.prepareAction({ action: norm });
+                                          if (!prep.ok && prep.blocked) {
+                                            showToast(prep.error || 'Ação bloqueada.', 'error');
+                                            return;
+                                          }
+                                          confirmationId = prep.confirmationId;
+                                          safetyInfo = prep.safety;
                                         }
-                                        confirmationId = prep.confirmationId;
-                                      }
-                                      setPendingPermission({
-                                        action: norm || actionObj,
-                                        convId: activeConvId,
-                                        messageId: msg.id,
-                                        confirmationId,
-                                      });
-                                    }}
-                                    className="rounded-md bg-[#22252C] px-2.5 py-1 font-medium text-white hover:bg-[#2E323C]"
-                                  >
-                                    Revisar
-                                  </button>
-                                )}
+                                        const baseAction = norm || actionObj;
+                                        setPendingPermission({
+                                          action: { ...baseAction, ...(safetyInfo ? { safety: safetyInfo } : {}) },
+                                          convId: activeConvId,
+                                          messageId: msg.id,
+                                          confirmationId,
+                                        });
+                                      }}
+                                      className="rounded-md bg-[#22252C] px-2.5 py-1 font-medium text-white hover:bg-[#2E323C]"
+                                    >
+                                      Revisar
+                                    </button>
+                                  )}
+                                </div>
                               </div>
+                              {msg.actionStatus === 'running' && actionLiveProgress && (
+                                <div className="border-t border-[#22252C] bg-[#0D0E11] px-3.5 py-2.5">
+                                  {actionLiveProgress.requiresUac && (
+                                    <p className="mb-1.5 text-[11px] font-medium text-[#FCD34D]">
+                                      UAC do Windows ativo apenas para esta tarefa — se o aviso aparecer, autorize no Windows.
+                                    </p>
+                                  )}
+                                  <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-[#A8B0BD]">
+                                    {actionLiveProgress.outputTail || 'Aguardando saída do processo...'}
+                                  </pre>
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
@@ -2418,6 +4901,7 @@ function VortexWorkspace() {
 
             {recorderOpen ? (
               <AudioRecorderBar
+                language={language}
                 groqApiKey={apiKeys.groq?.apiKey || ''}
                 geminiApiKey={apiKeys.gemini_voice?.apiKey || ''}
                 preferredProvider={profile.activeProvider === 'groq' ? 'groq' : 'gemini'}
@@ -2429,7 +4913,7 @@ function VortexWorkspace() {
                   setInput(prefix ? `${prefix} ${transcript}` : transcript);
                   window.setTimeout(() => textareaRef.current?.focus(), 40);
                   showToast(
-                    `Áudio transcrito (${provider === 'groq' ? 'Groq Whisper' : 'Gemini'}).`
+                    `OK (${provider === 'groq' ? 'Groq Whisper' : 'Gemini'}).`
                   );
                 }}
               />
@@ -2466,13 +4950,15 @@ function VortexWorkspace() {
                   }
                 }}
                 placeholder={
-                  liveScreenActive
-                    ? 'Tela ao vivo ativa — pergunte qualquer coisa sobre sua tela...'
-                    : dictating
-                      ? 'Ouvindo o senhor... fale agora.'
-                      : 'Digite sua mensagem para o Vortex Code...'
+                  activeTab === 'dev'
+                    ? t.devPlaceholder
+                    : liveScreenActive
+                      ? t.placeholderLiveScreen
+                      : dictating
+                        ? t.placeholderListening
+                        : t.placeholderDefault
                 }
-                aria-label="Mensagem para o Vortex Code"
+                aria-label={activeTab === 'dev' ? t.devPlaceholder : t.placeholderDefault}
                 className="block w-full min-w-0 min-h-[48px] max-h-[220px] resize-none overflow-y-auto break-words bg-transparent px-1.5 py-2 text-[15px] leading-6 text-[#F2F3F5] placeholder-[#656D7A] focus:outline-none focus-visible:shadow-none"
               />
 
@@ -2481,7 +4967,7 @@ function VortexWorkspace() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    title="Enviar arquivo ou imagem para análise"
+                    title={t.attachTooltip}
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#8E96A4] transition-colors hover:bg-[#23262E] hover:text-white"
                   >
                     <Paperclip className="h-4 w-4" />
@@ -2492,10 +4978,10 @@ function VortexWorkspace() {
                     disabled={!profile.activeModelHasVision}
                     title={
                       !profile.activeModelHasVision
-                        ? 'Bloqueado: selecione um modelo com visão'
+                        ? t.screenLockedTooltip
                         : liveScreenActive
-                          ? 'Tela ao vivo ativa (verde) — clique para parar'
-                          : 'Ativar visão da tela ao vivo'
+                          ? t.screenActiveTooltip
+                          : t.screenEnableTooltip
                     }
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
                       !profile.activeModelHasVision
@@ -2517,7 +5003,7 @@ function VortexWorkspace() {
                   <button
                     type="button"
                     onClick={toggleDictation}
-                    title={dictating ? 'Parar ditado' : 'Gravar áudio para transcrever em português'}
+                    title={dictating ? t.micStopTooltip : t.micTooltip}
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
                       dictating
                         ? 'bg-[#E53935] text-white'
@@ -2527,37 +5013,80 @@ function VortexWorkspace() {
                     {dictating ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                   </button>
 
-                  {sending || runningActionId ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleStopEverything()}
-                      className="flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E53935] px-3 text-xs font-medium text-white transition-colors hover:bg-[#DC2626]"
-                      aria-label="Parar resposta ou ação"
-                      title="Parar resposta da IA e comando em execução"
-                    >
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                      <span>Parar</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="submit"
-                      disabled={!input.trim() && !attachment && !liveScreenActive}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F2F3F5] text-[#0F1012] transition-colors hover:bg-white disabled:opacity-35"
-                      aria-label="Enviar mensagem"
-                    >
-                      <Send className="h-4 w-4" />
-                    </button>
-                  )}
+                  {/* Always-visible Stop button (#48) */}
+                  <button
+                    type="button"
+                    onClick={() => void handleStopEverything()}
+                    disabled={
+                      !sending &&
+                      !runningActionId &&
+                      musicStatusLabel !== 'Procurando...' &&
+                      devRunState.status !== 'running'
+                    }
+                    className={`flex h-9 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
+                      sending ||
+                      runningActionId ||
+                      musicStatusLabel === 'Procurando...' ||
+                      devRunState.status === 'running'
+                        ? 'bg-[#E53935] text-white hover:bg-[#DC2626]'
+                        : 'border border-[#2A2D35] bg-[#1C1E24] text-[#7E8794] hover:text-white disabled:opacity-45 disabled:cursor-not-allowed'
+                    }`}
+                    aria-label={t.stopTooltip}
+                    title={t.stopTooltip}
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    <span>{t.stop}</span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={sending || (!input.trim() && !attachment && !liveScreenActive)}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F2F3F5] text-[#0F1012] transition-colors hover:bg-white disabled:opacity-35"
+                    aria-label={t.sendLabel}
+                  >
+                    <Send className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
             </form>
             )}
           </div>
         </div>
+          </div>
+
+          {/* Right Dev Project Panel (file tree + code/diff viewer + Download ZIP) */}
+          {activeTab === 'dev' && devPanelOpen && (
+            <div className="fixed inset-y-14 right-0 z-30 w-full max-w-[380px] shadow-2xl lg:static lg:z-auto lg:w-[380px] lg:shrink-0 lg:shadow-none xl:w-[430px]">
+              <DevProjectPanel
+                language={language}
+                project={devProject}
+                selectedPath={devSelectedPath}
+                selectedContent={devSelectedContent}
+                selectedLoading={devSelectedLoading}
+                latestChanges={devLatestChanges}
+                viewMode={devViewMode}
+                zipLoading={devZipLoading}
+                runState={devRunState}
+                onChangeViewMode={setDevViewMode}
+                onSelectFile={(p) => void handleSelectDevFile(p)}
+                onCreateProject={() => void handleCreateProject()}
+                onRefreshFiles={() => void handleRefreshDevFiles()}
+                onDownloadZip={() => void handleDownloadDevZip()}
+                onRequestRun={(entryFile, runtime) => void handleRequestDevRun(entryFile, runtime)}
+                onRequestInstall={(rt) => handleRequestDevInstall(rt)}
+                onStopRun={() => void handleStopDevRun()}
+                onClearConsole={handleClearDevConsole}
+                onFixRunError={handleFixDevRunError}
+                onClosePanel={() => setDevPanelOpen(false)}
+              />
+            </div>
+          )}
+        </div>
       </main>
 
       <FloatingPanel
         visible={profile.floatingPanelEnabled}
+        language={language}
         initialX={profile.floatingPanelX}
         initialY={profile.floatingPanelY}
         hasVision={profile.activeModelHasVision}
@@ -2575,35 +5104,123 @@ function VortexWorkspace() {
       <VoiceCallModal
         open={voiceCallOpen}
         onClose={handleVoiceCallClose}
+        language={language}
+        activeProvider={profile.activeProvider}
         voiceProvider={profile.voiceProvider}
         voiceName={profile.voiceName}
-        modelName={profile.activeModel}
+        modelName={displayedModelName}
         isAiSpeaking={isAiSpeaking}
         aiAudioLevel={aiAudioLevel}
         isThinking={sending}
         liveStatus={callLiveStatus}
         lastAiReply={lastSpokenReply}
+        voiceError={voiceCallError}
         liveScreenActive={liveScreenActive}
         groqApiKey={apiKeys.groq?.apiKey || ''}
         geminiApiKey={apiKeys.gemini_voice?.apiKey || ''}
         hasGeminiKey={Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey)}
         preferredSttProvider={profile.activeProvider === 'groq' ? 'groq' : 'gemini'}
+        musicContext={{
+          ...(currentMusicState || {}),
+          preferredPlatform: preferredMusicPlatform,
+        }}
+        recentMessages={messages.slice(-8).map((m) => ({
+          role: m.role,
+          content: m.content,
+        }))}
         onSendVoiceMessage={handleVoiceCallSend}
         onStopAiAudio={handleStopAiAudio}
+        onExecuteLiveToolCall={handleExecuteLiveToolCall}
+        onLiveTurnComplete={handleLiveTurnComplete}
       />
 
       <PermissionModal
         action={pendingPermission?.action || null}
+        language={language}
         onDecision={(decision, reason) => void handlePermissionDecision(decision, reason)}
       />
 
       <ActionHistoryModal
         open={actionHistoryOpen}
         onClose={() => setActionHistoryOpen(false)}
+        language={language}
         entries={actionHistory}
         isDesktop={Boolean(window.vortexDesktop?.isDesktop)}
         onStopAction={(id) => void handleStopSingleAction(id)}
         onClearHistory={() => void handleClearActionHistory()}
+      />
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteConfirmConv)}
+        title={deleteConfirmConv?.title || ''}
+        language={language}
+        onCancel={() => setDeleteConfirmConv(null)}
+        onConfirm={() => void handleConfirmDeleteConv()}
+      />
+
+      <CreateProjectModal
+        open={createProjectModalOpen}
+        language={language}
+        onCancel={() => setCreateProjectModalOpen(false)}
+        onCreate={(name) => void handleCreateWebProject(name)}
+      />
+
+      <ConfirmRunModal
+        plan={devRunPlan}
+        language={language}
+        onCancel={() => void handleCancelDevRunPlan()}
+        onConfirm={(id) => void handleConfirmDevRun(id)}
+      />
+
+      <InstallPackagesModal
+        open={devInstallModalOpen}
+        defaultRuntime={devInstallDefaultRuntime}
+        hasRequirementsTxt={Boolean(
+          devProject?.files.some(
+            (f) => !f.isDirectory && f.path.toLowerCase() === 'requirements.txt'
+          )
+        )}
+        hasPackageJson={Boolean(
+          devProject?.files.some((f) => !f.isDirectory && f.path.toLowerCase() === 'package.json')
+        )}
+        language={language}
+        onCancel={() => setDevInstallModalOpen(false)}
+        onReviewCommand={(rt, pkgs) => void handleReviewDevInstall(rt, pkgs)}
+      />
+
+      <MissingRuntimeModal
+        runtime={devMissingRuntime}
+        language={language}
+        checking={devCheckingRuntime}
+        onClose={() => setDevMissingRuntime(null)}
+        onCheckAgain={() => void handleCheckMissingRuntimeAgain()}
+        onOpenDownload={handleOpenRuntimeDownload}
+        onInstallNode={() => void handleOfferInstallNode()}
+      />
+
+      <DevPreviewModal
+        open={devPreviewOpen}
+        projectName={devProject?.name || 'projeto-vortex'}
+        html={devPreviewHtml}
+        compiling={devPreviewCompiling}
+        compileError={devPreviewError}
+        zipLoading={devZipLoading}
+        language={language}
+        isDesktopApp={Boolean(window.vortexDesktop?.isDesktop)}
+        missingNode={devPreviewMissingNode}
+        unknownPackages={devPreviewUnknownPackages}
+        desktopScreenshot={devPreviewDesktopShot}
+        mobileScreenshot={devPreviewMobileShot}
+        previewServerStatus={devPreviewServerStatus}
+        previewServerLoading={devPreviewServerLoading}
+        onClose={() => setDevPreviewOpen(false)}
+        onRecompile={() => void handleOpenDevPreview(false)}
+        onFixError={handleFixPreviewError}
+        onDownloadZip={() => void handleDownloadDevZip()}
+        onStartPreviewServer={() => void handleStartDevPreviewServer()}
+        onStopPreviewServer={() => void handleStopDevPreviewServer()}
+        onInstallNode={() => void handleOfferInstallNode()}
+        onConfirmUnknownPackages={() => void handleOpenDevPreview(true)}
       />
 
       <SettingsModal
@@ -2622,7 +5239,13 @@ function VortexWorkspace() {
         onApplyCursor={handleApplyCursor}
         onRestoreWindowsCursor={handleRestoreWindowsCursor}
         extensionConnected={extensionConnected}
+        extensionConnectedVersion={extensionConnectedVersion}
+        extensionNeedsReload={extensionNeedsReload}
         onCheckExtensionStatus={checkExtensionStatus}
+        preferredMusicPlatform={preferredMusicPlatform}
+        onChangePreferredMusicPlatform={handleChangePreferredMusicPlatform}
+        language={language}
+        onChangeLanguage={handleChangeLanguage}
         desktopAiStudioStatus={desktopAiStudioStatus}
         onVerifyDesktopAiStudioKey={handleVerifyDesktopAiStudioKey}
         onRemoveDesktopAiStudioKey={handleRemoveDesktopAiStudioKey}

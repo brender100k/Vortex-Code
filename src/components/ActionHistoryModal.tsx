@@ -17,10 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import type { ActionHistoryEntry, ActionHistoryStatus } from '../types/vortex';
+import { getTranslations, type AppLanguage } from '../lib/i18n';
 
 interface ActionHistoryModalProps {
   open: boolean;
   onClose: () => void;
+  language?: AppLanguage;
   entries: ActionHistoryEntry[];
   isDesktop: boolean;
   onStopAction: (actionId: string) => void;
@@ -102,11 +104,13 @@ function getActionTypeLabel(type: ActionHistoryEntry['type']): string {
 export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
   open,
   onClose,
+  language = 'pt',
   entries,
   isDesktop,
   onStopAction,
   onClearHistory,
 }) => {
+  const t = getTranslations(language);
   const [filter, setFilter] = useState<FilterId>('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -166,12 +170,10 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                 id="vortex-history-title"
                 className="truncate font-display text-base font-semibold text-white"
               >
-                Histórico de ações no PC
+                {t.historyTitle}
               </h2>
               <p className="truncate text-xs text-[#7E8794]">
-                {isDesktop
-                  ? 'Registro local do executor desktop (apps, tela, energia e PowerShell).'
-                  : 'As ações no PC só executam na versão desktop Windows (.exe).'}
+                {isDesktop ? t.historySubtitleDesktop : t.historySubtitleWeb}
               </p>
             </div>
           </div>
@@ -182,17 +184,17 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                 type="button"
                 onClick={onClearHistory}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#2E323C] bg-[#1B1D22] px-2.5 py-1.5 text-xs font-medium text-[#9AA2AE] transition-colors hover:border-[#4A2629] hover:text-[#FCA5A5]"
-                title="Limpar histórico local"
+                title={t.clear}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Limpar</span>
+                <span className="hidden sm:inline">{t.clear}</span>
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
               className="rounded-lg p-1.5 text-[#7E8794] transition-colors hover:bg-[#1E2026] hover:text-white"
-              aria-label="Fechar histórico"
+              aria-label={t.close}
             >
               <X className="h-4 w-4" />
             </button>
@@ -203,10 +205,10 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 border-b border-[#20232A] bg-[#111215] px-5 py-2.5">
           {(
             [
-              { id: 'all', label: `Todas (${counts.all})` },
-              { id: 'success', label: `Sucesso (${counts.success})` },
-              { id: 'issues', label: `Erros / Paradas (${counts.issues})` },
-              { id: 'blocked', label: `Bloqueadas (${counts.blocked})` },
+              { id: 'all', label: t.historyAll(counts.all) },
+              { id: 'success', label: t.historySuccess(counts.success) },
+              { id: 'issues', label: t.historyIssues(counts.issues) },
+              { id: 'blocked', label: t.historyBlocked(counts.blocked) },
             ] as Array<{ id: FilterId; label: string }>
           ).map((item) => (
             <button
@@ -230,11 +232,10 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
             <div className="flex flex-col items-center justify-center py-14 text-center">
               <History className="mb-3 h-8 w-8 text-[#3E4451]" />
               <p className="text-sm font-medium text-[#C8CDD6]">
-                Nenhuma ação registrada neste filtro.
+                {t.historyEmpty}
               </p>
               <p className="mt-1 max-w-sm text-xs text-[#7E8794]">
-                Peça para o Vortex abrir um app, bloquear a tela ou executar um comando PowerShell
-                na versão desktop Windows.
+                {t.historyEmptyHint}
               </p>
             </div>
           ) : (
@@ -263,7 +264,7 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                             <span
                               className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium ${meta.badgeClass}`}
                             >
-                              {meta.label}
+                              {t.historyStatus[entry.status] || meta.label}
                             </span>
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[#7E8794]">
@@ -276,7 +277,7 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                               <span>· {formatDuration(entry.durationMs)}</span>
                             )}
                             {typeof entry.exitCode === 'number' && (
-                              <span>· saída {entry.exitCode}</span>
+                              <span>{t.historyExitCode(entry.exitCode)}</span>
                             )}
                           </div>
                         </div>
@@ -290,7 +291,7 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                             className="inline-flex items-center gap-1 rounded-md border border-[#E53935]/60 bg-[#E53935]/15 px-2.5 py-1 text-[11px] font-medium text-[#FCA5A5] transition-colors hover:bg-[#E53935]/25"
                           >
                             <Square className="h-3 w-3 fill-current" />
-                            <span>Parar</span>
+                            <span>{t.stop}</span>
                           </button>
                         )}
                         <button
@@ -340,7 +341,7 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                         {entry.output?.trim() && (
                           <div>
                             <p className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#7E8794]">
-                              Saída
+                              {t.historyOutput}
                             </p>
                             <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[#23262F] bg-[#0C0D0F] px-3 py-2 font-mono text-[11px] text-[#C8CDD6]">
                               {entry.output}
@@ -350,7 +351,7 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                         {entry.error?.trim() && (
                           <div>
                             <p className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#FCA5A5]">
-                              Erro
+                              {t.historyError}
                             </p>
                             <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[#4D2226] bg-[#190F11] px-3 py-2 font-mono text-[11px] text-[#FCA5A5]">
                               {entry.error}

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Send, X } from 'lucide-react';
 import { startAudioRecording, transcribeAudioBlob, type RecordedAudioSession } from '../lib/speech';
+import { getTranslations, type AppLanguage } from '../lib/i18n';
 
 const BAR_COUNT = 28;
 
 interface AudioRecorderBarProps {
+  language?: AppLanguage;
   groqApiKey?: string;
   geminiApiKey?: string;
   preferredProvider?: 'groq' | 'gemini';
@@ -20,6 +22,7 @@ function formatDuration(totalSeconds: number): string {
 }
 
 export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
+  language = 'pt',
   groqApiKey,
   geminiApiKey,
   preferredProvider,
@@ -27,6 +30,7 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
   onCancel,
   onError,
 }) => {
+  const t = getTranslations(language);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [status, setStatus] = useState<'starting' | 'recording' | 'transcribing'>('starting');
   const [bars, setBars] = useState<number[]>(() => Array(BAR_COUNT).fill(0.14));
@@ -189,8 +193,7 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
     try {
       const recorded = await session.stop();
       if (!recorded || recorded.blob.size < 300) {
-        const msg = 'Áudio muito curto. Fale um pouco mais perto do microfone.';
-        onError?.(msg);
+        onError?.(t.recTooShort);
         onCancel();
         return;
       }
@@ -201,13 +204,12 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
         groqApiKey,
         geminiApiKey,
         preferredProvider,
-        language: 'pt-BR',
+        language: 'auto',
       });
 
       if (!mountedRef.current) return;
       if (!res.ok || !res.text?.trim()) {
-        const msg = res.error || 'Não foi possível transcrever o áudio em português.';
-        onError?.(msg);
+        onError?.(res.error || t.recFailed);
         onCancel();
         return;
       }
@@ -216,7 +218,7 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
     } finally {
       submittingRef.current = false;
     }
-  }, [geminiApiKey, groqApiKey, onCancel, onError, onTranscribed, preferredProvider, status, stopAudioMeter]);
+  }, [geminiApiKey, groqApiKey, onCancel, onError, onTranscribed, preferredProvider, status, stopAudioMeter, t.recFailed, t.recTooShort]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -236,7 +238,7 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
     <div
       className="flex flex-col gap-2 rounded-2xl border border-[#E53935]/45 bg-[#16171A] px-3.5 py-3 shadow-[0_0_24px_rgba(229,57,53,0.12)]"
       role="region"
-      aria-label="Gravador de áudio"
+      aria-label={t.recAria}
     >
       <div className="flex flex-wrap items-center justify-between gap-3 sm:flex-nowrap">
         {/* Left: Status dot + timer */}
@@ -252,10 +254,10 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
           <div className="flex items-baseline gap-2">
             <span className="text-xs font-medium text-[#F2F3F5]">
               {status === 'starting'
-                ? 'Abrindo mic...'
+                ? t.recOpening
                 : status === 'transcribing'
-                  ? 'Transcrevendo (pt-BR)...'
-                  : 'Gravando'}
+                  ? t.recTranscribing
+                  : t.recRecording}
             </span>
             <span className="font-mono text-xs font-semibold tabular-nums text-[#FCA5A5]">
               {formatDuration(elapsedSec)}
@@ -299,7 +301,7 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#2D313B] bg-[#1C1E24] px-3 text-xs font-medium text-[#D0D5DD] transition-colors hover:border-[#3E4351] hover:bg-[#252830] hover:text-white disabled:opacity-50"
           >
             <X className="h-3.5 w-3.5" />
-            <span>Cancelar</span>
+            <span>{t.cancel}</span>
           </button>
           <button
             type="button"
@@ -312,7 +314,7 @@ export const AudioRecorderBar: React.FC<AudioRecorderBarProps> = ({
             ) : (
               <Send className="h-3.5 w-3.5" />
             )}
-            <span>Enviar</span>
+            <span>{t.recSend}</span>
           </button>
         </div>
       </div>

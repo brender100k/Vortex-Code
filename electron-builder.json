@@ -18,6 +18,7 @@
   ],
   "win": {
     "icon": "electron/icon.ico",
+    "requestedExecutionLevel": "asInvoker",
     "target": [
       { "target": "nsis", "arch": ["x64"] }
     ],

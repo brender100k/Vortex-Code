@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ShieldAlert,
+  AlertTriangle,
   Terminal,
   Globe,
   Camera,
@@ -12,11 +13,14 @@ import {
   Lock,
   Play,
   Clock,
+  ShieldCheck,
 } from 'lucide-react';
 import { ACTION_LABELS, type VortexAction } from '../types/vortex';
+import { getTranslations, type AppLanguage } from '../lib/i18n';
 
 interface PermissionModalProps {
   action: VortexAction | null;
+  language?: AppLanguage;
   onDecision: (decision: 'always' | 'once' | 'deny', reason?: string) => void;
 }
 
@@ -36,7 +40,8 @@ const ACTION_ICONS: Record<string, React.ReactNode> = {
   browser_control: <Globe className="h-5 w-5 text-[#E53935]" />,
 };
 
-export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDecision }) => {
+export const PermissionModal: React.FC<PermissionModalProps> = ({ action, language = 'pt', onDecision }) => {
+  const t = getTranslations(language);
   const [secondsLeft, setSecondsLeft] = useState(POWER_CONFIRM_SECONDS);
   const timedOutRef = useRef(false);
   const onDecisionRef = useRef(onDecision);
@@ -88,6 +93,8 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
   const isRunCommand = action.type === 'run_command' || action.type === 'powershell';
   const isCritical = isRunCommand || isPowerCountdown || action.type === 'system_power';
   const progressPct = Math.max(0, Math.min(100, (secondsLeft / POWER_CONFIRM_SECONDS) * 100));
+  const safety = action.safety;
+  const needsUac = Boolean(action.requiresUac || safety?.needsUac);
 
   return (
     <div
@@ -96,32 +103,39 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
       aria-modal="true"
       aria-labelledby="vortex-perm-title"
     >
-      <div className="w-full max-w-[520px] rounded-2xl border border-[#30343E] bg-[#16171A] p-6 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-[560px] overflow-y-auto rounded-2xl border border-[#30343E] bg-[#16171A] p-6 shadow-2xl">
         <div className="flex items-start gap-3.5">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#2F333C] bg-[#1E2026]">
             {ACTION_ICONS[action.type] || <ShieldAlert className="h-5 w-5 text-[#E53935]" />}
           </div>
           <div className="min-w-0 flex-1">
-            <h2
-              id="vortex-perm-title"
-              className="font-display text-base font-semibold text-white"
-            >
-              {isShutdown
-                ? 'Confirmar desligamento do PC'
-                : isRestart
-                  ? 'Confirmar reinicialização do PC'
-                  : isRunCommand
-                    ? 'Confirmar comando PowerShell'
-                    : 'Solicitação de permissão'}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="vortex-perm-title"
+                className="font-display text-base font-semibold text-white"
+              >
+                {isShutdown
+                  ? t.permShutdownTitle
+                  : isRestart
+                    ? t.permRestartTitle
+                    : isRunCommand
+                      ? t.permCommandTitle
+                      : t.permGenericTitle}
+              </h2>
+              {action.attempt && action.maxAttempts && (
+                <span className="rounded bg-[#262933] px-2 py-0.5 text-[11px] font-medium text-[#FCA5A5]">
+                  Tentativa {action.attempt}/{action.maxAttempts}
+                </span>
+              )}
+            </div>
             <p className="mt-1 text-sm text-[#9AA2AE]">
               {isPowerCountdown
                 ? isShutdown
-                  ? 'O computador só será desligado se o senhor clicar em Confirmar.'
-                  : 'O computador só será reiniciado se o senhor clicar em Confirmar.'
+                  ? t.permShutdownDesc
+                  : t.permRestartDesc
                 : isRunCommand
-                  ? 'Revise o comando exato antes de executar no seu Windows, senhor.'
-                  : ACTION_LABELS[action.type] || 'O Vortex Code precisa de autorização, senhor.'}
+                  ? t.permCommandDesc
+                  : ACTION_LABELS[action.type] || t.permGenericTitle}
             </p>
           </div>
         </div>
@@ -131,7 +145,7 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="inline-flex items-center gap-1.5 font-medium text-[#FCA5A5]">
                 <Clock className="h-3.5 w-3.5 text-[#E53935]" />
-                <span>Confirmação expira em</span>
+                <span>{t.permExpiresIn}</span>
               </span>
               <span className="font-mono text-sm font-semibold text-white tabular-nums">
                 {secondsLeft}s
@@ -144,26 +158,79 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
               />
             </div>
             <p className="mt-2 text-[11px] text-[#B89DA1]">
-              Sem clique em <strong className="text-white">Confirmar</strong>, a ação será cancelada
-              automaticamente ao final dos 30 segundos.
+              {t.permCountdownNote}
             </p>
           </div>
         )}
 
         <div className="mt-4 rounded-xl border border-[#272A32] bg-[#0F1012] p-4">
-          <p className="text-xs font-medium text-[#B0B7C3]">{action.title}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[#B0B7C3]">{action.title}</p>
+            {action.installTarget && (
+              <span className="text-[11px] text-[#7DD3FC]">Programa: {action.installTarget}</span>
+            )}
+          </div>
           {action.description && (
-            <p className="mt-1 text-xs text-[#7E8794]">{action.description}</p>
+            <p className="mt-1 text-xs text-[#9AA2AE]">{action.description}</p>
           )}
-          <pre className="mt-2.5 max-h-56 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[#E4E7EC]">
+          <pre className="mt-2.5 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[#E4E7EC]">
             {action.payload}
           </pre>
         </div>
 
+        {needsUac && isRunCommand && (
+          <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-[#4B3A1D] bg-[#1E180F] px-3.5 py-2.5 text-xs text-[#FCD34D]">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#F59E0B]" />
+            <span>
+              Este comando solicitará permissão de Administrador pelo aviso nativo do Windows (UAC). O Vortex Code continua rodando normalmente sem privilégios fixos.
+            </span>
+          </div>
+        )}
+
+        {safety && safety.warnings.length > 0 && (
+          <div className="mt-3 space-y-1.5 rounded-xl border border-[#5B2326] bg-[#211214] px-3.5 py-2.5 text-xs text-[#FCA5A5]">
+            <div className="flex items-center gap-1.5 font-semibold text-[#F87171]">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>Avisos de segurança detectados</span>
+            </div>
+            {safety.warnings.map((w, idx) => (
+              <p key={idx} className="leading-relaxed text-[#FECACA]">
+                • {w}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {safety && safety.lines.length > 0 && (
+          <div className="mt-3 rounded-xl border border-[#272A32] bg-[#121418] p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#8E96A4]">
+              O que cada comando faz
+            </p>
+            <div className="max-h-36 space-y-2 overflow-y-auto pr-1 text-xs">
+              {safety.lines.map((item, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-lg border px-2.5 py-2 ${
+                    item.danger
+                      ? 'border-[#5B2326] bg-[#201214]'
+                      : 'border-[#23262E] bg-[#17191E]'
+                  }`}
+                >
+                  <p className="truncate font-mono text-[11px] text-[#E4E7EC]">{item.line}</p>
+                  <p className="mt-0.5 text-[11.5px] text-[#A1A9B5]">{item.summary}</p>
+                  {item.danger && (
+                    <p className="mt-0.5 text-[11px] font-medium text-[#FCA5A5]">{item.danger}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {isCritical && !isPowerCountdown && (
-          <p className="mt-3 text-xs text-[#F87171]">
+          <p className="mt-3 text-xs text-[#9AA2AE]">
             {isRunCommand
-              ? 'Por segurança, comandos PowerShell sempre pedem sua confirmação antes de rodar e nunca aceitam instruções de páginas ou arquivos.'
+              ? 'Por segurança, o antivírus e o firewall nunca são desativados, e comandos só executam após sua confirmação.'
               : 'Atenção, senhor: esta ação altera o estado do sistema ou executa comandos no Windows.'}
           </p>
         )}
@@ -177,15 +244,15 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#DC2626]"
               >
                 {isShutdown ? <Power className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />}
-                <span>Confirmar</span>
+                <span>{t.confirm}</span>
               </button>
               <button
                 type="button"
-                onClick={() => onDecision('deny', 'Cancelado pelo senhor antes da execução.')}
+                onClick={() => onDecision('deny', 'Cancelled')}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#323640] bg-[#1E2026] px-4 py-2.5 text-sm font-medium text-[#E4E7EC] transition-colors hover:bg-[#272A32]"
               >
                 <X className="h-4 w-4" />
-                <span>Cancelar</span>
+                <span>{t.cancel}</span>
               </button>
             </>
           ) : isRunCommand ? (
@@ -196,7 +263,7 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#DC2626]"
               >
                 <Play className="h-4 w-4" />
-                <span>Executar comando agora</span>
+                <span>{t.permRunNow}</span>
               </button>
               <button
                 type="button"
@@ -204,7 +271,7 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#323640] bg-[#1E2026] px-4 py-2.5 text-sm font-medium text-[#E4E7EC] transition-colors hover:bg-[#272A32]"
               >
                 <X className="h-4 w-4" />
-                <span>Cancelar</span>
+                <span>{t.cancel}</span>
               </button>
             </>
           ) : (
@@ -215,14 +282,14 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#F2F3F5] px-4 py-2.5 text-sm font-medium text-[#0F1012] transition-colors hover:bg-white"
               >
                 <Check className="h-4 w-4" />
-                <span>Permitir para sempre</span>
+                <span>{t.permAllowAlways}</span>
               </button>
               <button
                 type="button"
                 onClick={() => onDecision('once')}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#323640] bg-[#1E2026] px-4 py-2.5 text-sm font-medium text-[#F2F3F5] transition-colors hover:bg-[#272A32]"
               >
-                <span>Permitir só para agora</span>
+                <span>{t.permAllowOnce}</span>
               </button>
               <button
                 type="button"
@@ -230,7 +297,7 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, onDeci
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#3A2224] bg-[#1A1214] px-4 py-2.5 text-sm font-medium text-[#FCA5A5] transition-colors hover:bg-[#271619]"
               >
                 <X className="h-4 w-4" />
-                <span>Negar permissão</span>
+                <span>{t.permDeny}</span>
               </button>
             </>
           )}

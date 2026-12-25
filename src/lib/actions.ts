@@ -1,4 +1,5 @@
-import type { VortexAction } from '../types/vortex';
+import type { MusicControlAction, MusicTimingStep, VortexAction } from '../types/vortex';
+import { formatMusicControlReply } from './musicCommands';
 
 export interface ActionExecutionResult {
   ok: boolean;
@@ -7,6 +8,11 @@ export interface ActionExecutionResult {
   source?: 'spotify' | 'youtube' | 'none';
   fallbackFrom?: 'spotify';
   spotifyReason?: string;
+  title?: string;
+  artist?: string;
+  playing?: boolean;
+  timings?: MusicTimingStep[];
+  isMusicAction?: boolean;
 }
 
 // Persistent Live Screen Sharing session (when floating camera is green!)
@@ -230,6 +236,29 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     return { ok: true, summary: `Abri ${action.payload} conforme solicitado, senhor.` };
   }
 
+  if (action.type === 'music_control') {
+    if (desktop?.isDesktop && desktop.musicControl) {
+      const ctrlAction = String(action.payload || 'toggle').trim() as MusicControlAction;
+      const res = await desktop.musicControl(ctrlAction);
+      return {
+        ok: res.ok,
+        source: res.source || 'none',
+        title: res.title,
+        artist: res.artist,
+        playing: res.playing,
+        timings: res.timings,
+        isMusicAction: true,
+        summary: formatMusicControlReply(ctrlAction, res),
+      };
+    }
+    return {
+      ok: false,
+      source: 'none',
+      isMusicAction: true,
+      summary: 'Controles de música funcionam no Vortex Code desktop com a extensão v1.3.0.',
+    };
+  }
+
   if (action.type === 'youtube_play') {
     const isUrl = /^https?:\/\//i.test(action.payload);
     const url = isUrl
@@ -243,15 +272,23 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
         return {
           ok: true,
           source: 'youtube',
-          summary: `CONFIRMADO: tocando **${label}** no YouTube agora, senhor.`,
+          title: label,
+          artist: res.artist,
+          playing: true,
+          timings: res.timings,
+          isMusicAction: true,
+          summary: `Tocando **${label}** no YouTube.`,
         };
       }
       return {
         ok: false,
         source: 'none',
+        playing: false,
+        timings: res.timings,
+        isMusicAction: true,
         summary:
           res.error ||
-          `Não consegui confirmar que "${action.payload}" começou a tocar no YouTube. Verifique se a extensão Vortex Code Bridge v1.2.0 está instalada e conectada.`,
+          `Não consegui confirmar "${action.payload}" no YouTube. Confira se a extensão v1.3.0 está conectada.`,
       };
     }
 
@@ -261,13 +298,18 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
         return {
           ok: true,
           source: 'youtube',
-          summary: `CONFIRMADO: tocando **${ext.title || action.payload}** no YouTube, senhor.`,
+          title: ext.title || action.payload,
+          playing: true,
+          isMusicAction: true,
+          summary: `Tocando **${ext.title || action.payload}** no YouTube.`,
         };
       }
       return {
         ok: false,
         source: 'none',
-        summary: ext.error || ext.message || 'Extensão não confirmou a reprodução no YouTube.',
+        playing: false,
+        isMusicAction: true,
+        summary: ext.error || ext.message || 'Não consegui confirmar o play no YouTube.',
       };
     }
 
@@ -275,7 +317,8 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     return {
       ok: false,
       source: 'none',
-      summary: `Abri a busca por "${action.payload}" no YouTube (no navegador não consigo confirmar o play automático — instale o app desktop + extensão v1.2.0).`,
+      isMusicAction: true,
+      summary: `Abri "${action.payload}" no YouTube. Para confirmar o play automático, use o app desktop com a extensão v1.3.0.`,
     };
   }
 
@@ -295,21 +338,34 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
             source: 'youtube',
             fallbackFrom: 'spotify',
             spotifyReason: res.spotifyReason,
-            summary: `CONFIRMADO: não consegui iniciar a faixa no Spotify (${res.spotifyReason || 'falha ao dar play'}), então abri e dei play no YouTube pela extensão. Tocando **${label}**, senhor.`,
+            title: label,
+            artist: res.artist,
+            playing: true,
+            timings: res.timings,
+            isMusicAction: true,
+            summary: `Spotify indisponível (${res.spotifyReason || 'falha ao iniciar'}). Tocando **${label}** no YouTube (mesma aba).`,
           };
         }
         return {
           ok: true,
           source: 'spotify',
-          summary: `CONFIRMADO: tocando **${label}** no Spotify agora, senhor.`,
+          title: label,
+          artist: res.artist,
+          playing: true,
+          timings: res.timings,
+          isMusicAction: true,
+          summary: `Tocando **${label}** no Spotify Web.`,
         };
       }
       return {
         ok: false,
         source: 'none',
+        playing: false,
+        timings: res.timings,
+        isMusicAction: true,
         summary:
           res.error ||
-          `Não foi possível confirmar que "${action.payload}" começou a tocar no Spotify nem no YouTube.`,
+          `Não consegui tocar "${action.payload}" no Spotify Web nem no YouTube.`,
       };
     }
 
@@ -317,7 +373,8 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     return {
       ok: false,
       source: 'none',
-      summary: `Abri "${action.payload}" no Spotify Web (na versão web não consigo confirmar o início da faixa; use o app desktop Windows).`,
+      isMusicAction: true,
+      summary: `Abri "${action.payload}" no Spotify Web. Para dar play e confirmar, use o app desktop com a extensão v1.3.0.`,
     };
   }
 
@@ -387,7 +444,7 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     }
     return {
       ok: true,
-      summary: 'Autorizado, senhor. Instale a extensão v1.2.0 no Opera GX, Chrome ou Edge e abra o Vortex Code desktop.',
+      summary: 'Instale ou recarregue a extensão v1.3.0 no Opera GX, Chrome, Edge ou Brave e abra o Vortex Code desktop.',
     };
   }
 

@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Loader2,
   Lock,
@@ -50,6 +51,7 @@ import {
 } from '../types/vortex';
 import { VORTEX_CURSORS, svgToDataUrl } from '../lib/cursors';
 import { speakText } from '../lib/speech';
+import { getTranslations, LANGUAGE_OPTIONS, type AppLanguage } from '../lib/i18n';
 import { AdminPanel } from './AdminPanel';
 
 export type SettingsTabId =
@@ -82,7 +84,13 @@ interface SettingsModalProps {
   onApplyCursor: (cursorId: string, alsoWindows: boolean) => Promise<void>;
   onRestoreWindowsCursor: () => Promise<void>;
   extensionConnected: boolean;
+  extensionConnectedVersion?: string;
+  extensionNeedsReload?: boolean;
   onCheckExtensionStatus?: () => void;
+  preferredMusicPlatform?: 'spotify' | 'youtube';
+  onChangePreferredMusicPlatform?: (platform: 'spotify' | 'youtube') => void;
+  language?: AppLanguage;
+  onChangeLanguage?: (lang: AppLanguage) => void;
   desktopAiStudioStatus?: {
     hasKey: boolean;
     verified: boolean;
@@ -116,11 +124,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onApplyCursor,
   onRestoreWindowsCursor,
   extensionConnected,
+  extensionConnectedVersion,
+  extensionNeedsReload,
   onCheckExtensionStatus,
+  preferredMusicPlatform = 'spotify',
+  onChangePreferredMusicPlatform,
+  language = 'pt',
+  onChangeLanguage,
   desktopAiStudioStatus,
   onVerifyDesktopAiStudioKey,
   onRemoveDesktopAiStudioKey,
 }) => {
+  const t = getTranslations(language);
   const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [voiceSubTab, setVoiceSubTab] = useState<ApiKeyProviderId>('elevenlabs');
   const [draftKeys, setDraftKeys] = useState<Partial<Record<ApiKeyProviderId, string>>>({});
@@ -233,7 +248,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!rawKey) {
       setFeedback((prev) => ({
         ...prev,
-        [providerId]: { kind: 'error', text: 'Cole sua chave de API antes de verificar.' },
+        [providerId]: { kind: 'error', text: t.keyPasteFirst },
       }));
       return;
     }
@@ -428,8 +443,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span className="font-mono text-xs text-[#D0D5DD]">{maskedDisplay}</span>
               <span className="text-xs text-[#4ADE80]">
                 {useSafeStorageCard
-                  ? '· Chave válida (safeStorage)'
-                  : '· salva na sua conta Firebase'}
+                  ? t.keyValidSafeStorage
+                  : t.keySavedFirebase}
               </span>
             </div>
             <button
@@ -439,7 +454,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#E53935]/15 disabled:opacity-50"
             >
               {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-              <span>Remover</span>
+              <span>{t.remove}</span>
             </button>
           </div>
         ) : (
@@ -468,7 +483,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E53935] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] disabled:opacity-60 whitespace-nowrap shrink-0"
             >
               {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-              <span>{forChatModelsOnly ? 'Verificar' : 'Verificar e salvar'}</span>
+              <span>{forChatModelsOnly ? t.verify : t.verifyAndSave}</span>
             </button>
           </div>
         )}
@@ -595,14 +610,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const tabs: Array<{ id: SettingsTabId; label: string; icon: React.ReactNode }> = [
-    { id: 'free', label: 'Modelos gratuitos', icon: <Check className="h-4 w-4" /> },
-    { id: 'paid', label: 'Modelos pagos', icon: <ShieldCheck className="h-4 w-4" /> },
-    { id: 'voice', label: 'Voz', icon: <Mic className="h-4 w-4" /> },
-    { id: 'cursors', label: 'Cursores (15)', icon: <MousePointer2 className="h-4 w-4" /> },
-    { id: 'system', label: 'Sistema & Painel', icon: <Monitor className="h-4 w-4" /> },
-    { id: 'extension', label: 'Extensão', icon: <Puzzle className="h-4 w-4" /> },
-    { id: 'windows', label: 'Build Windows', icon: <Package className="h-4 w-4" /> },
-    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: <Shield className="h-4 w-4 text-[#E53935]" /> }] : []),
+    { id: 'free', label: t.tabFree, icon: <Check className="h-4 w-4" /> },
+    { id: 'paid', label: t.tabPaid, icon: <ShieldCheck className="h-4 w-4" /> },
+    { id: 'voice', label: t.tabVoice, icon: <Mic className="h-4 w-4" /> },
+    { id: 'cursors', label: t.tabCursors, icon: <MousePointer2 className="h-4 w-4" /> },
+    { id: 'system', label: t.tabSystem, icon: <Monitor className="h-4 w-4" /> },
+    { id: 'extension', label: t.tabExtension, icon: <Puzzle className="h-4 w-4" /> },
+    { id: 'windows', label: t.tabWindows, icon: <Package className="h-4 w-4" /> },
+    ...(isAdmin ? [{ id: 'admin' as const, label: t.tabAdmin, icon: <Shield className="h-4 w-4 text-[#E53935]" /> }] : []),
   ];
 
   const activeVoiceMeta = VOICE_PROVIDERS.find((v) => v.id === voiceSubTab) || VOICE_PROVIDERS[0];
@@ -616,22 +631,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="flex h-[86vh] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border border-[#2C3038] bg-[#16171A] shadow-2xl md:flex-row">
         <aside className="flex w-full shrink-0 flex-row gap-1 overflow-x-auto border-b border-[#252830] bg-[#111215] p-3 md:w-[224px] md:flex-col md:overflow-x-visible md:border-b-0 md:border-r">
           <div className="mb-2 hidden px-2.5 pt-1 md:block">
-            <h2 className="font-display text-sm font-semibold text-white">Configurações</h2>
+            <h2 className="font-display text-sm font-semibold text-white">{t.settingsTitle}</h2>
             <p className="mt-0.5 text-xs text-[#7E8794]">Vortex Code</p>
           </div>
-          {tabs.map((t) => (
+          {tabs.map((item) => (
             <button
-              key={t.id}
+              key={item.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => setTab(item.id)}
               className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 md:w-full ${
-                tab === t.id
+                tab === item.id
                   ? 'bg-[#22252C] text-white'
                   : 'text-[#8C94A0] hover:bg-[#191B21] hover:text-[#D8DCE3]'
               }`}
             >
-              {t.icon}
-              <span>{t.label}</span>
+              {item.icon}
+              <span>{item.label}</span>
             </button>
           ))}
         </aside>
@@ -640,17 +655,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center justify-between border-b border-[#252830] px-6 py-4">
             <div>
               <h3 className="font-display text-base font-semibold text-white">
-                {tabs.find((t) => t.id === tab)?.label}
+                {tabs.find((item) => item.id === tab)?.label}
               </h3>
               <p className="text-xs text-[#8E96A4]">
-                Todas as configurações e chaves ficam salvas na sua conta Firebase.
+                {t.settingsSavedNote}
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
               className="rounded-lg p-2 text-[#8C94A0] transition-colors hover:bg-[#23262E] hover:text-white"
-              aria-label="Fechar configurações"
+              aria-label={t.settingsCloseAria}
             >
               <X className="h-4 w-4" />
             </button>
@@ -663,9 +678,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p className="text-xs font-medium text-[#A4ACB8]">
                     {isDesktopEnv
                       ? hasDesktopGeminiKey
-                        ? 'Chave válida — escolha entre Gemini Flash e Gemini Flash Lite'
-                        : 'Valide sua chave do Google AI Studio abaixo para liberar Gemini Flash e Gemini Flash Lite'
-                      : 'Modelos gratuitos prontos para usar agora (otimizados para resposta rápida)'}
+                        ? t.freeDesktopVerified
+                        : t.freeDesktopLocked
+                      : t.freeWebHeader}
                   </p>
                   {BUILTIN_FREE_MODELS.map((m) => {
                     const locked = isDesktopEnv && !hasDesktopGeminiKey;
@@ -705,13 +720,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 : m.name}
                             </span>
                             <span className="text-xs text-[#8E96A4]">
-                              · {m.hasVision ? 'Com visão' : 'Sem visão'}
+                              · {m.hasVision ? t.withVision : t.noVision}
                             </span>
                           </div>
                           <p className="mt-1 text-xs text-[#8C94A0]">{m.note}</p>
                         </div>
                         <span className="text-xs font-medium text-[#E4E7EC]">
-                          {locked ? 'Bloqueado' : isSelected ? 'Selecionado' : 'Usar'}
+                          {locked ? t.locked : isSelected ? t.selected : t.use}
                         </span>
                       </button>
                     );
@@ -719,17 +734,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <div className="pt-2">
                   <p className="mb-2 text-xs font-medium text-[#A4ACB8]">
-                    Chave gratuita Google AI Studio (para os 2 modelos Gemini de IA acima)
+                    {t.aiStudioSectionTitle}
                   </p>
                   {VOICE_PROVIDERS.filter((v) => v.id === 'gemini_voice').map((meta) =>
                     renderApiKeyCard(
                       {
                         ...meta,
-                        name: 'Google AI Studio (Modelos Gemini)',
-                        description: isDesktopEnv
-                          ? 'Cole sua chave do Google AI Studio e clique em Verificar. Ela é salva criptografada no seu PC com safeStorage e usada no Gemini Flash e no Gemini Flash Lite.'
-                          : 'Pegue sua chave gratuita no AI Studio e cole aqui para ativar os modelos Gemini Flash e Gemini Flash Lite.',
-                        keyPlaceholder: 'AIza... ou AQ...',
+                        name: t.aiStudioCardName,
+                        description: isDesktopEnv ? t.aiStudioCardDescDesktop : t.aiStudioCardDescWeb,
+                        keyPlaceholder: 'AIza... / AQ...',
                       },
                       false,
                       { forChatModelsOnly: true }
@@ -738,7 +751,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <div className="pt-2">
                   <p className="mb-2 text-xs font-medium text-[#A4ACB8]">
-                    Chave opcional OpenRouter (modelos :free da comunidade)
+                    {t.openRouterSection}
                   </p>
                   {FREE_PROVIDER_KEYS.map((meta) => renderApiKeyCard(meta, true))}
                 </div>
@@ -868,16 +881,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {tab === 'system' && (
               <div className="space-y-5">
+                {/* Interface Language Selector */}
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <Globe className="h-4 w-4 text-[#E53935]" />
+                        <h4 className="font-display text-sm font-semibold text-white">
+                          {t.langSectionTitle}
+                        </h4>
+                      </div>
+                      <p className="mt-1 text-xs text-[#8E96A4]">{t.langSectionDesc}</p>
+                      <p className="mt-1 text-[11px] text-[#7E8794]">{t.langAiNote}</p>
+                    </div>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {LANGUAGE_OPTIONS.map((opt) => {
+                      const active = language === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeLanguage?.(opt.id)}
+                          className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-[#E53935]/75 bg-[#E53935]/15 text-white'
+                              : 'border-[#272A32] bg-[#0F1012] text-[#A4ACB8] hover:border-[#3A3F4B] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
                   <div className="flex items-center justify-between gap-4">
                     <div>
                       <h4 className="font-display text-sm font-semibold text-white">
-                        Painel flutuante (Microfone + Tela ao Vivo)
+                        {t.floatingTitle}
                       </h4>
                       <p className="mt-1 text-xs text-[#8E96A4]">
-                        Quando o modelo tem visão, clicar na câmera deixa ela VERDE e a IA passa a
-                        enxergar sua tela ao vivo. Modelos sem visão bloqueiam a câmera
-                        automaticamente.
+                        {t.floatingDesc}
                       </p>
                     </div>
                     <button
@@ -893,7 +939,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : 'border border-[#323640] bg-[#1E2026] text-[#D0D5DD] hover:bg-[#272A32]'
                       }`}
                     >
-                      {profile.floatingPanelEnabled ? 'Ativado' : 'Ativar'}
+                      {profile.floatingPanelEnabled ? t.enabled : t.enable}
                     </button>
                   </div>
                   <div className="mt-3 flex gap-2">
@@ -902,14 +948,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => onResetFloatingPos('top')}
                       className="rounded-md border border-[#2E323A] bg-[#1B1D23] px-3 py-1.5 text-xs text-[#C8CDD6] hover:bg-[#252830] hover:text-white"
                     >
-                      Posicionar no topo
+                      {t.positionTop}
                     </button>
                     <button
                       type="button"
                       onClick={() => onResetFloatingPos('center')}
                       className="rounded-md border border-[#2E323A] bg-[#1B1D23] px-3 py-1.5 text-xs text-[#C8CDD6] hover:bg-[#252830] hover:text-white"
                     >
-                      Posicionar no meio
+                      {t.positionCenter}
                     </button>
                   </div>
                 </div>
@@ -918,11 +964,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex items-center justify-between gap-4">
                     <div>
                       <h4 className="font-display text-sm font-semibold text-white">
-                        Rodar em segundo plano (Windows)
+                        {t.bgTitle}
                       </h4>
                       <p className="mt-1 text-xs text-[#8E96A4]">
-                        Ao fechar a janela no aplicativo (.exe), o Vortex Code continua ativo na
-                        bandeja do sistema com atalho global Ctrl+Shift+V.
+                        {t.bgDesc}
                       </p>
                     </div>
                     <button
@@ -936,7 +981,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : 'border border-[#323640] bg-[#1E2026] text-[#D0D5DD] hover:bg-[#272A32]'
                       }`}
                     >
-                      {profile.runInBackground ? 'Ativado' : 'Desativado'}
+                      {profile.runInBackground ? t.enabled : t.disabled}
                     </button>
                   </div>
                 </div>
@@ -1044,11 +1089,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
                   <h4 className="font-display text-sm font-semibold text-white">
-                    Permissões permanentes ("Permitir para sempre")
+                    {t.permissionsTitle}
                   </h4>
                   {permissions.length === 0 ? (
                     <p className="mt-2 text-xs text-[#7E8794]">
-                      Nenhuma permissão permanente salva ainda.
+                      {t.permissionsEmpty}
                     </p>
                   ) : (
                     <div className="mt-3 divide-y divide-[#22252C]">
@@ -1062,7 +1107,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {ACTION_LABELS[perm.actionKey] || perm.label}
                             </p>
                             <p className="text-[#7E8794]">
-                              Não pergunta novamente até você revogar
+                              {t.permissionsNote}
                             </p>
                           </div>
                           <button
@@ -1070,7 +1115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             onClick={() => void onRevokePermission(perm.actionKey)}
                             className="rounded-md border border-[#3A2224] bg-[#1A1214] px-2.5 py-1 text-xs text-[#FCA5A5] hover:bg-[#271619]"
                           >
-                            Revogar
+                            {t.revoke}
                           </button>
                         </div>
                       ))}
@@ -1091,32 +1136,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </h4>
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                            extensionConnected
-                              ? 'border-[#16A34A]/50 bg-[#052E16]/80 text-[#86EFAC]'
-                              : 'border-[#E53935]/50 bg-[#2A1214]/80 text-[#FCA5A5]'
+                            extensionConnected && extensionNeedsReload
+                              ? 'border-[#F59E0B]/50 bg-[#2E210A]/80 text-[#FCD34D]'
+                              : extensionConnected
+                                ? 'border-[#16A34A]/50 bg-[#052E16]/80 text-[#86EFAC]'
+                                : 'border-[#E53935]/50 bg-[#2A1214]/80 text-[#FCA5A5]'
                           }`}
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
-                              extensionConnected ? 'bg-[#4ADE80]' : 'bg-[#F87171]'
+                              extensionConnected && extensionNeedsReload
+                                ? 'bg-[#FBBF24]'
+                                : extensionConnected
+                                  ? 'bg-[#4ADE80]'
+                                  : 'bg-[#F87171]'
                             }`}
                           />
-                          {extensionConnected
-                            ? `Conectada · v${EXTENSION_VERSION}`
-                            : 'Desconectada'}
+                          {extensionConnected && extensionNeedsReload
+                            ? `${t.extReloadLabel} v${EXTENSION_VERSION} (v${extensionConnectedVersion})`
+                            : extensionConnected
+                              ? `${t.extConnectedLabel} · v${extensionConnectedVersion || EXTENSION_VERSION}`
+                              : t.extDisconnectedLabel}
                         </span>
                       </div>
                       <p className="mt-1.5 text-xs text-[#8E96A4]">
                         Compatível com <strong className="text-white">Opera GX</strong>, Google
-                        Chrome, Microsoft Edge e Brave. Necessária para tocar músicas no YouTube
-                        quando o Spotify não conseguir dar play.
+                        Chrome, Microsoft Edge e Brave. Reutiliza uma única aba dedicada de música
+                        para Spotify Web e YouTube.
                       </p>
                       <p className="mt-2 text-xs text-[#B0B7C3]">
-                        {extensionConnected
-                          ? 'A extensão está conectada e pronta para receber comandos do Vortex Code desktop.'
-                          : typeof window !== 'undefined' && window.vortexDesktop?.isDesktop
-                            ? 'Reconectando automaticamente... Se ainda não instalou, siga o passo a passo abaixo.'
-                            : 'No navegador web não há ponte local; instale o app Windows (.exe) e carregue a extensão abaixo.'}
+                        {extensionConnected && extensionNeedsReload
+                          ? `Sua extensão está na v${extensionConnectedVersion}. Baixe/extraia a v${EXTENSION_VERSION} e clique em Recarregar na página de extensões do navegador.`
+                          : extensionConnected
+                            ? 'A extensão está conectada e pronta para comandos rápidos.'
+                            : typeof window !== 'undefined' && window.vortexDesktop?.isDesktop
+                              ? 'Reconectando automaticamente... Se ainda não instalou, siga o passo a passo abaixo.'
+                              : 'No navegador web não há ponte local; instale o app Windows (.exe) e carregue a extensão abaixo.'}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1127,7 +1182,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="inline-flex items-center gap-1.5 rounded-lg border border-[#30343E] bg-[#1C1E24] px-3 py-2.5 text-xs font-medium text-[#E4E7EC] transition-colors hover:bg-[#262932] whitespace-nowrap shrink-0"
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
-                          <span>Verificar agora</span>
+                          <span>{t.extCheckNow}</span>
                         </button>
                       )}
                       <a
@@ -1136,15 +1191,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="inline-flex items-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] whitespace-nowrap shrink-0"
                       >
                         <Download className="h-4 w-4" />
-                        <span>Baixar v{EXTENSION_VERSION} (.zip)</span>
+                        <span>{t.extDownloadZip} v{EXTENSION_VERSION} (.zip)</span>
                       </a>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h5 className="font-display text-sm font-semibold text-white">
+                        {t.musicPlatformTitle}
+                      </h5>
+                      <p className="mt-0.5 text-xs text-[#8E96A4]">
+                        {t.musicPlatformDesc}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 rounded-lg bg-[#0F1012] p-1">
+                      <button
+                        type="button"
+                        onClick={() => onChangePreferredMusicPlatform?.('spotify')}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          preferredMusicPlatform === 'spotify'
+                            ? 'bg-[#1DB954]/20 text-[#4ADE80] border border-[#1DB954]/40'
+                            : 'text-[#8E96A4] hover:text-white border border-transparent'
+                        }`}
+                      >
+                        Spotify Web
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangePreferredMusicPlatform?.('youtube')}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          preferredMusicPlatform === 'youtube'
+                            ? 'bg-[#E53935]/20 text-[#FCA5A5] border border-[#E53935]/40'
+                            : 'text-[#8E96A4] hover:text-white border border-transparent'
+                        }`}
+                      >
+                        YouTube
+                      </button>
                     </div>
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-[#272A32] bg-[#131417] p-5 text-xs leading-relaxed text-[#A4ACB8]">
                   <h5 className="mb-2 font-display text-sm font-semibold text-white">
-                    Como instalar no Opera GX, Chrome, Edge ou Brave
+                    Como instalar ou atualizar no Opera GX, Chrome, Edge ou Brave
                   </h5>
                   <ol className="list-decimal space-y-1.5 pl-4">
                     <li>
@@ -1161,12 +1253,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </li>
                     <li>Ative o “Modo do desenvolvedor”.</li>
                     <li>
-                      Clique em “Carregar sem compactação” e escolha a pasta extraída que contém{' '}
-                      <code className="font-mono text-[#E4E7EC]">manifest.json</code>.
+                      Se for a primeira vez, clique em “Carregar sem compactação” e escolha a pasta
+                      extraída. Se já tinha a versão anterior, clique em <strong>Recarregar</strong>{' '}
+                      no card da extensão.
                     </li>
                     <li>
-                      Com o Vortex Code desktop aberto, a extensão reconecta sozinha em poucos
-                      segundos (clique no ícone dela para ver “Conectado com o Vortex Code!”).
+                      Com o Vortex Code desktop aberto, ela conecta sozinha em segundos.
                     </li>
                   </ol>
                 </div>

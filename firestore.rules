@@ -122,11 +122,18 @@ service cloud.firestore {
 
     function isValidConversation(data, userId) {
       return data.keys().hasAll(['ownerId', 'title', 'model', 'provider', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'title', 'model', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'model', 'provider', 'pinned', 'mode',
+          'projectName', 'projectPath', 'createdAt', 'updatedAt'
+        ])
         && data.ownerId is string && data.ownerId == userId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.model is string && data.model.size() >= 1 && data.model.size() <= 120
         && data.provider is string && isValidProvider(data.provider)
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('mode' in data) || (data.mode is string && data.mode in ['chat', 'dev']))
+        && (!('projectName' in data) || (data.projectName is string && data.projectName.size() <= 120))
+        && (!('projectPath' in data) || (data.projectPath is string && data.projectPath.size() <= 500))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -242,7 +249,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'model', 'provider', 'updatedAt'
+            'title', 'model', 'provider', 'pinned', 'mode', 'projectName', 'projectPath', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId);
 

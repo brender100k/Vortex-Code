@@ -28,6 +28,7 @@ import {
   type SystemConfig,
   type UserProfile,
   type VortexAction,
+  type WorkspaceMode,
 } from '../types/vortex';
 
 export function makeId(prefix: string): string {
@@ -285,10 +286,11 @@ export async function loadConversations(uid: string): Promise<Conversation[]> {
       collection(db, 'users', uid, 'conversations'),
       where('ownerId', '==', uid),
       orderBy('updatedAt', 'desc'),
-      limit(30)
+      limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Conversation, 'id'>) }));
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Conversation, 'id'>) }));
+    return list.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -298,26 +300,42 @@ export async function createConversation(
   uid: string,
   title: string,
   provider: ChatProviderId,
-  model: string
+  model: string,
+  options?: {
+    mode?: WorkspaceMode;
+    pinned?: boolean;
+    projectName?: string;
+    projectPath?: string;
+  }
 ): Promise<Conversation> {
   const id = makeId('conv');
   const path = `users/${uid}/conversations/${id}`;
+  const mode: WorkspaceMode = options?.mode === 'dev' ? 'dev' : 'chat';
   const conv: Conversation = {
     id,
     ownerId: uid,
-    title: (title.trim() || 'Nova conversa').slice(0, 120),
+    title: (title.trim() || (mode === 'dev' ? 'Novo projeto' : 'Nova conversa')).slice(0, 120),
     provider,
     model: model.slice(0, 120),
+    pinned: Boolean(options?.pinned),
+    mode,
+    ...(options?.projectName ? { projectName: options.projectName.slice(0, 120) } : {}),
+    ...(options?.projectPath ? { projectPath: options.projectPath.slice(0, 500) } : {}),
   };
   try {
-    await setDoc(doc(db, 'users', uid, 'conversations', id), {
+    const payload: Record<string, unknown> = {
       ownerId: conv.ownerId,
       title: conv.title,
       provider: conv.provider,
       model: conv.model,
+      pinned: Boolean(conv.pinned),
+      mode: conv.mode,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (conv.projectName !== undefined) payload.projectName = conv.projectName;
+    if (conv.projectPath !== undefined) payload.projectPath = conv.projectPath;
+    await setDoc(doc(db, 'users', uid, 'conversations', id), payload);
     return conv;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -346,14 +364,26 @@ export async function deleteConversation(uid: string, convId: string): Promise<v
 export async function touchConversation(
   uid: string,
   convId: string,
-  updates: { title?: string; provider?: ChatProviderId; model?: string }
+  updates: {
+    title?: string;
+    provider?: ChatProviderId;
+    model?: string;
+    pinned?: boolean;
+    mode?: WorkspaceMode;
+    projectName?: string;
+    projectPath?: string;
+  }
 ): Promise<void> {
   const path = `users/${uid}/conversations/${convId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (updates.title) payload.title = updates.title.slice(0, 120);
-    if (updates.provider) payload.provider = updates.provider;
-    if (updates.model) payload.model = updates.model.slice(0, 120);
+    if (updates.title !== undefined && updates.title.trim()) payload.title = updates.title.trim().slice(0, 120);
+    if (updates.provider !== undefined) payload.provider = updates.provider;
+    if (updates.model !== undefined) payload.model = updates.model.slice(0, 120);
+    if (updates.pinned !== undefined) payload.pinned = Boolean(updates.pinned);
+    if (updates.mode !== undefined) payload.mode = updates.mode;
+    if (updates.projectName !== undefined) payload.projectName = updates.projectName.slice(0, 120);
+    if (updates.projectPath !== undefined) payload.projectPath = updates.projectPath.slice(0, 500);
     await updateDoc(doc(db, 'users', uid, 'conversations', convId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

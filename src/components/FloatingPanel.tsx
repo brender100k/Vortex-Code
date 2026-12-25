@@ -7,9 +7,11 @@ import {
   transcribeAudioBlob,
   type RecordedAudioSession,
 } from '../lib/speech';
+import { getSpeechLocale, getTranslations, type AppLanguage } from '../lib/i18n';
 
 interface FloatingPanelProps {
   visible: boolean;
+  language?: AppLanguage;
   initialX: number;
   initialY: number;
   hasVision: boolean;
@@ -26,6 +28,7 @@ interface FloatingPanelProps {
 
 export const FloatingPanel: React.FC<FloatingPanelProps> = ({
   visible,
+  language = 'pt',
   initialX,
   initialY,
   hasVision,
@@ -39,6 +42,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
   onQuickVoiceSend,
   onToggleLiveScreen,
 }) => {
+  const t = getTranslations(language);
   const [pos, setPos] = useState({ x: initialX, y: initialY });
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -96,11 +100,11 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
       mediaSessionRef.current = null;
       setListening(false);
       setTranscribing(true);
-      setLiveText('Transcrevendo...');
+      setLiveText(t.fpTranscribing);
       try {
         const recorded = await session.stop();
         if (!recorded || recorded.blob.size < 300) {
-          showTempNote('Áudio muito curto. Fale novamente.');
+          showTempNote(t.recTooShort);
           return;
         }
         const res = await transcribeAudioBlob({
@@ -109,7 +113,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           groqApiKey,
           geminiApiKey,
           preferredProvider: preferredSttProvider,
-          language: 'pt-BR',
+          language: 'auto',
         });
         if (!res.ok || !res.text?.trim()) {
           showTempNote(res.error || 'Falha ao transcrever.', 4200);
@@ -150,13 +154,14 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         if (!session) return;
         mediaSessionRef.current = session;
         setListening(true);
-        setLiveText('Gravando... clique para enviar');
+        setLiveText(t.fpRecording);
       })();
       return;
     }
 
     const rec = createSpeechRecognizer({
       continuous: true,
+      language: getSpeechLocale(language),
       onTranscript: (t) => {
         textRef.current = t;
         setLiveText(t);
@@ -195,7 +200,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           className="flex cursor-grab items-center gap-1 px-1 text-[#7E8794] active:cursor-grabbing"
-          title="Arraste para mover o painel flutuante"
+          title={t.fpDrag}
         >
           <GripVertical className="h-4 w-4" />
         </div>
@@ -206,12 +211,10 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           disabled={transcribing}
           title={
             transcribing
-              ? 'Transcrevendo áudio...'
+              ? t.fpTranscribing
               : listening
-                ? 'Parar e enviar comando'
-                : isDesktopElectron()
-                  ? 'Gravar comando em português (clique para parar e enviar)'
-                  : 'Falar comando rápido (envia automático ao pausar)'
+                ? t.recSend
+                : t.micTooltip
           }
           className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors disabled:opacity-60 ${
             listening
@@ -234,10 +237,10 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           disabled={!hasVision}
           title={
             !hasVision
-              ? 'Bloqueado: o modelo selecionado não possui visão'
+              ? t.fpNoVision
               : liveScreenActive
-                ? 'Tela ao vivo ATIVA (verde) — clique para parar'
-                : 'Ativar visão de tela ao vivo para a IA'
+                ? t.fpScreenOn
+                : t.fpScreenOff
           }
           className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
             !hasVision
@@ -253,7 +256,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         <button
           type="button"
           onClick={onClose}
-          title="Ocultar painel flutuante"
+          title={t.fpClose}
           className="flex h-7 w-7 items-center justify-center rounded-full text-[#7E8794] transition-colors hover:bg-[#23262E] hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
@@ -262,7 +265,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
 
       {liveScreenActive && hasVision && (
         <div className="rounded-lg border border-[#16A34A]/50 bg-[#052E16]/95 px-2.5 py-0.5 text-[11px] font-medium text-[#86EFAC]">
-          IA vendo sua tela ao vivo
+          {t.fpLiveActive}
         </div>
       )}
 

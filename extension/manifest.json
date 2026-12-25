@@ -1,20 +1,27 @@
 {
   "manifest_version": 3,
   "name": "Vortex Code Bridge",
-  "version": "1.2.0",
-  "description": "Conecta Opera GX, Google Chrome, Microsoft Edge e Brave ao aplicativo desktop Vortex Code, com reprodução confirmada no YouTube.",
+  "version": "1.3.0",
+  "description": "Conecta Opera GX, Chrome, Edge e Brave ao Vortex Code desktop com aba dedicada de música, controle rápido e reprodução confirmada no Spotify Web e YouTube.",
   "permissions": ["tabs", "activeTab", "scripting", "storage", "alarms"],
-  "host_permissions": ["<all_urls>"],
+  "host_permissions": [
+    "https://open.spotify.com/*",
+    "https://www.youtube.com/*",
+    "https://youtube.com/*",
+    "https://youtu.be/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Vortex Code Bridge"
+    "default_title": "Vortex Code Bridge v1.3.0"
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": ["https://open.spotify.com/*", "https://www.youtube.com/*", "https://youtube.com/*"],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

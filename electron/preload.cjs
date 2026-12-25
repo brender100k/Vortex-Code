@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
   captureScreen: () => ipcRenderer.invoke('vortex:capture-screen'),
   sendBrowserCommand: (payload) => ipcRenderer.invoke('vortex:browser-command', payload),
   playMusic: (input) => ipcRenderer.invoke('vortex:music-play', input),
+  musicControl: (action) => ipcRenderer.invoke('vortex:music-control', action),
+  getMusicState: () => ipcRenderer.invoke('vortex:music-state'),
   setFloatingPanel: (enabled) => ipcRenderer.invoke('vortex:set-floating', enabled),
   setBackgroundMode: (enabled) => ipcRenderer.invoke('vortex:set-background', enabled),
   setAuthState: (signedIn) => ipcRenderer.invoke('vortex:set-auth-state', signedIn),
@@ -44,11 +46,42 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
   cancelPendingAction: (confirmationId, reason) =>
     ipcRenderer.invoke('vortex:action-cancel', confirmationId, reason),
   stopAction: (actionId) => ipcRenderer.invoke('vortex:action-stop', actionId),
+  onActionProgress: (callback) => {
+    const handler = (_evt, progress) => callback(progress);
+    ipcRenderer.on('vortex:action-progress', handler);
+    return () => ipcRenderer.removeListener('vortex:action-progress', handler);
+  },
   getActionHistory: () => ipcRenderer.invoke('vortex:action-history-get'),
   clearActionHistory: () => ipcRenderer.invoke('vortex:action-history-clear'),
   onActionHistoryUpdate: (callback) => {
     const handler = (_evt, entries) => callback(entries);
     ipcRenderer.on('vortex:action-history-updated', handler);
     return () => ipcRenderer.removeListener('vortex:action-history-updated', handler);
+  },
+  alarmCreate: (input) => ipcRenderer.invoke('vortex:alarm-create', input),
+  alarmList: () => ipcRenderer.invoke('vortex:alarm-list'),
+  alarmDelete: (query) => ipcRenderer.invoke('vortex:alarm-delete', query),
+  devSelectProjectFolder: () => ipcRenderer.invoke('vortex:dev-select-folder'),
+  devListProjectFiles: (projectRoot) => ipcRenderer.invoke('vortex:dev-list-files', projectRoot),
+  devReadProjectFile: (projectRoot, relPath) =>
+    ipcRenderer.invoke('vortex:dev-read-file', projectRoot, relPath),
+  devApplyProjectChanges: (projectRoot, changes) =>
+    ipcRenderer.invoke('vortex:dev-apply-changes', projectRoot, changes),
+  devDownloadProjectZip: (projectRoot, projectName) =>
+    ipcRenderer.invoke('vortex:dev-download-zip', projectRoot, projectName),
+  devCheckRuntimes: () => ipcRenderer.invoke('vortex:dev-check-runtimes'),
+  devPlanRun: (input) => ipcRenderer.invoke('vortex:dev-plan-run', input),
+  devStartRun: (confirmationId) => ipcRenderer.invoke('vortex:dev-start-run', confirmationId),
+  devCancelRunPlan: (confirmationId) => ipcRenderer.invoke('vortex:dev-cancel-run-plan', confirmationId),
+  devStopRun: () => ipcRenderer.invoke('vortex:dev-stop-run'),
+  devCompileProject: (projectRoot, options) =>
+    ipcRenderer.invoke('vortex:dev-compile-project', projectRoot, options),
+  devStartPreviewServer: (projectRoot) => ipcRenderer.invoke('vortex:dev-server-start', projectRoot),
+  devStopPreviewServer: () => ipcRenderer.invoke('vortex:dev-server-stop'),
+  devGetPreviewServerStatus: () => ipcRenderer.invoke('vortex:dev-server-status'),
+  onDevRunEvent: (callback) => {
+    const handler = (_evt, payload) => callback(payload);
+    ipcRenderer.on('vortex:dev-run-event', handler);
+    return () => ipcRenderer.removeListener('vortex:dev-run-event', handler);
   },
 });

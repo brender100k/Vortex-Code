@@ -91,6 +91,10 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "model": { "type": "string", "minLength": 1, "maxLength": 120 },
         "provider": { "type": "string", "enum": ["free_gemini", "openrouter", "groq", "openai", "xai", "anthropic"] },
+        "pinned": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["chat", "dev"] },
+        "projectName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "projectPath": { "type": "string", "minLength": 0, "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

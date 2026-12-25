@@ -1,4 +1,5 @@
 import type { VoiceProviderId } from '../types/vortex';
+import { detectTextLanguage, getSavedLanguage, getSpeechLocale } from './i18n';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -41,12 +42,13 @@ export function createSpeechRecognizer(handlers: {
   onError?: (msg: string) => void;
   onEnd?: () => void;
   continuous?: boolean;
+  language?: string;
 }): SpeechRecognitionLike | null {
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor) return null;
 
   const rec = new Ctor();
-  rec.lang = 'pt-BR';
+  rec.lang = handlers.language || getSpeechLocale(getSavedLanguage());
   rec.continuous = handlers.continuous ?? true;
   rec.interimResults = true;
 
@@ -231,7 +233,7 @@ export async function transcribeAudioBlob(options: {
         groqApiKey: options.groqApiKey || '',
         geminiApiKey: options.geminiApiKey || '',
         preferredProvider: options.preferredProvider || '',
-        language: options.language || 'pt-BR',
+        language: options.language || 'auto',
       }),
     });
     const data = (await res.json()) as {
@@ -263,18 +265,22 @@ export function cleanTextForSpeech(raw: string): string {
   return raw
     .replace(/<vortex_action\b[\s\S]*?(?:<\/vortex_action>|<\|(?:end|eot_id|im_end|start|assistant|begin_of_text)\|>|<\/s>|$)/gi, ' ')
     .replace(/<\/vortex_action>/gi, ' ')
+    .replace(/<vortex_file\b[\s\S]*?(?:<\/vortex_file>|$)/gi, ' ')
+    .replace(/<\/vortex_file>/gi, ' ')
     .replace(/<\|(?:end|eot_id|im_end|start|assistant|begin_of_text)\|>/gi, ' ')
     .replace(/<\/s>/gi, ' ')
-    .replace(/```[\s\S]*?```/g, ' Enviei o bloco de código no chat, senhor. ')
+    .replace(/```[\s\S]*?```/g, ' Enviei o código no chat, senhor. ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1 ')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/www\.\S+/gi, ' ')
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F000}-\u{1F2FF}\u{FE0F}\u{200D}]/gu, ' ')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/[*_#~>|\\]+/g, ' ')
+    .replace(/\s*&\s*/g, ' e ')
+    .replace(/[*_#~>|\\/@$^+=]+/g, ' ')
     .replace(/[•·▪▸►→←↑↓✓✔✕✖✗]+/g, ' ')
     .replace(/[(){}[\]<>""''“”‘’«»]/g, ' ')
+    .replace(/(^|\s)[-–—]+(\s|$)/g, ' ')
     .replace(/\.{2,}/g, ', ')
     .replace(/[:;!?—–]+/g, ', ')
     .replace(/,\s*,+/g, ', ')
@@ -377,32 +383,36 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 export function speakWithBrowser(
   text: string,
   onAudioLevel?: (level: number) => void,
-  token?: number
-): Promise<void> {
+  token?: number,
+  preferredLang?: string
+): Promise<boolean> {
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      resolve();
+      resolve(false);
       return;
     }
     const clean = cleanTextForSpeech(text);
     if (!clean) {
-      resolve();
+      resolve(false);
       return;
     }
     if (token !== undefined && token !== speechToken) {
-      resolve();
+      resolve(true);
       return;
     }
 
+    const detectedLang = preferredLang || detectTextLanguage(clean, getSavedLanguage());
+    const shortLang = detectedLang.slice(0, 2).toLowerCase();
+
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(clean);
-    utter.lang = 'pt-BR';
-    utter.rate = 1.08;
+    utter.lang = detectedLang;
+    utter.rate = 1.06;
     const voices = window.speechSynthesis.getVoices();
-    const ptVoice =
-      voices.find((v) => v.lang.toLowerCase().includes('pt-br')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('pt'));
-    if (ptVoice) utter.voice = ptVoice;
+    const matchedVoice =
+      voices.find((v) => v.lang.toLowerCase() === detectedLang.toLowerCase()) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith(shortLang));
+    if (matchedVoice) utter.voice = matchedVoice;
 
     if (onAudioLevel) {
       let step = 0;
@@ -415,7 +425,7 @@ export function speakWithBrowser(
     }
 
     let finished = false;
-    const done = () => {
+    const done = (ok: boolean) => {
       if (finished) return;
       finished = true;
       if (synthPulseTimer !== null) {
@@ -423,14 +433,14 @@ export function speakWithBrowser(
         synthPulseTimer = null;
       }
       onAudioLevel?.(0);
-      resolve();
+      resolve(ok);
     };
-    utter.onend = done;
-    utter.onerror = done;
+    utter.onend = () => done(true);
+    utter.onerror = () => done(false);
     try {
       window.speechSynthesis.speak(utter);
     } catch {
-      done();
+      done(false);
     }
   });
 }
@@ -443,24 +453,45 @@ export async function speakText(options: {
   onStart?: () => void;
   onEnd?: () => void;
   onError?: (err: string) => void;
+  onVoiceFallbackToText?: (reason: string) => void;
   onAudioLevel?: (level: number) => void;
-}): Promise<void> {
+  language?: string;
+}): Promise<{ spoken: boolean; error?: string }> {
   stopSpeaking();
   const myToken = speechToken;
-  const { text, provider, apiKey, voiceId, onStart, onEnd, onError, onAudioLevel } = options;
+  const {
+    text,
+    provider,
+    apiKey,
+    voiceId,
+    onStart,
+    onEnd,
+    onError,
+    onVoiceFallbackToText,
+    onAudioLevel,
+    language,
+  } = options;
 
   const clean = cleanTextForSpeech(text);
   if (!clean) {
     onEnd?.();
-    return;
+    return { spoken: false };
   }
+
+  const effectiveLang = language || detectTextLanguage(clean, getSavedLanguage());
 
   onStart?.();
 
   if (provider === 'browser') {
-    await speakWithBrowser(clean, onAudioLevel, myToken);
+    const ok = await speakWithBrowser(clean, onAudioLevel, myToken, effectiveLang);
+    if (!ok && myToken === speechToken) {
+      const msg = 'Voz local indisponível; resposta exibida em texto.';
+      onVoiceFallbackToText?.(msg);
+      onEnd?.();
+      return { spoken: false, error: msg };
+    }
     if (myToken === speechToken) onEnd?.();
-    return;
+    return { spoken: ok };
   }
 
   const controller = new AbortController();
@@ -477,11 +508,12 @@ export async function speakText(options: {
         apiKey: apiKey || '',
         voiceId: voiceId || '',
         text: clean,
+        language: effectiveLang,
       }),
     });
     window.clearTimeout(timeoutId);
 
-    if (myToken !== speechToken) return;
+    if (myToken !== speechToken) return { spoken: false };
 
     const data = (await res.json()) as {
       ok?: boolean;
@@ -491,10 +523,14 @@ export async function speakText(options: {
     };
 
     if (!res.ok || !data.ok || !data.audioBase64) {
-      onError?.(data.error || 'Falha na voz da API; falando com a voz local.');
-      await speakWithBrowser(clean, onAudioLevel, myToken);
+      const errMsg = data.error || 'Falha na voz da API; respondendo em texto.';
+      onError?.(errMsg);
+      const browserOk = await speakWithBrowser(clean, onAudioLevel, myToken, effectiveLang);
+      if (!browserOk && myToken === speechToken) {
+        onVoiceFallbackToText?.(errMsg);
+      }
       if (myToken === speechToken) onEnd?.();
-      return;
+      return { spoken: browserOk, error: errMsg };
     }
 
     const blob = base64ToBlob(data.audioBase64, data.mimeType || 'audio/wav');
@@ -540,8 +576,7 @@ export async function speakText(options: {
       audio.onended = () => cleanup(true);
       audio.onerror = () => cleanup(false);
 
-      // Visual pulse fallback while checking real AudioContext state
-      let startVisualPulse = () => {
+      const startVisualPulse = () => {
         if (!onAudioLevel || synthPulseTimer !== null) return;
         let step = 0;
         synthPulseTimer = window.setInterval(() => {
@@ -552,7 +587,6 @@ export async function speakText(options: {
         }, 65);
       };
 
-      // Play first without trapping audio inside a suspended AudioContext!
       audio
         .play()
         .then(() => {
@@ -564,7 +598,6 @@ export async function speakText(options: {
               return;
             }
             const ctx = new AudioCtx();
-            // Only wire MediaElementSource when AudioContext is genuinely running (never mute playback!)
             ctx
               .resume()
               .then(() => {
@@ -610,22 +643,33 @@ export async function speakText(options: {
     });
 
     if (!playedOk && myToken === speechToken) {
-      await speakWithBrowser(clean, onAudioLevel, myToken);
+      const browserOk = await speakWithBrowser(clean, onAudioLevel, myToken, effectiveLang);
+      if (!browserOk) {
+        const msg = 'Não foi possível reproduzir o áudio; exibindo resposta em texto.';
+        onVoiceFallbackToText?.(msg);
+        if (myToken === speechToken) onEnd?.();
+        return { spoken: false, error: msg };
+      }
     }
 
     if (myToken === speechToken) onEnd?.();
+    return { spoken: true };
   } catch (err) {
     window.clearTimeout(timeoutId);
-    if (myToken !== speechToken) return;
+    if (myToken !== speechToken) return { spoken: false };
     const msg =
       err instanceof Error && err.name === 'AbortError'
-        ? 'A voz externa demorou demais; falando com a voz local.'
+        ? 'A voz externa demorou demais; respondendo em texto.'
         : err instanceof Error
           ? err.message
           : 'Erro ao reproduzir áudio.';
     onError?.(msg);
-    await speakWithBrowser(clean, onAudioLevel, myToken);
+    const browserOk = await speakWithBrowser(clean, onAudioLevel, myToken, effectiveLang);
+    if (!browserOk && myToken === speechToken) {
+      onVoiceFallbackToText?.(msg);
+    }
     if (myToken === speechToken) onEnd?.();
+    return { spoken: browserOk, error: msg };
   } finally {
     if (activeAbortController === controller) activeAbortController = null;
   }
