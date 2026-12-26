@@ -1691,9 +1691,10 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
             : `${VORTEX_SYSTEM_INSTRUCTION}\n\nRETORNO DA AÇÃO: Resuma em 1-2 frases curtas no mesmo idioma do usuário o resultado factual informado acima (se instalou e abriu o programa, confirme; se falhou após 3 tentativas, explique o erro real). Não escreva "CONFIRMADO:" e NÃO emita <vortex_action>.`
           : VORTEX_SYSTEM_INSTRUCTION;
 
-    const systemInstruction = voiceMode && !devMode
-      ? `${baseInstruction}${musicCtxLine}\n\nMODO LIGAÇÃO: Fale como uma pessoa em ligação: 1 ou 2 frases curtas, naturais, sem símbolos, sem markdown e sem emojis, no mesmo idioma falado pelo usuário. Nunca leia nomes de símbolos. Se o usuário xingar, responda com calma, sem travar e sem dar sermão.`
-      : `${baseInstruction}${devCtxBlock}${musicCtxLine}`;
+    const systemInstruction =
+      voiceMode && !devMode
+        ? `${baseInstruction}${musicCtxLine}\n\nMODO LIGAÇÃO: Fale como uma pessoa em ligação: 1 ou 2 frases curtas, naturais, sem símbolos, sem markdown e sem emojis, no mesmo idioma falado pelo usuário. Nunca leia nomes de símbolos. Se o usuário xingar, responda com calma, sem travar e sem dar sermão.`
+        : `${baseInstruction}${devCtxBlock}${musicCtxLine}`;
 
     const effectiveImageBase64 = fileAttachment?.kind === 'image' ? fileAttachment.base64 || '' : imageBase64;
     const effectiveImageMime = fileAttachment?.kind === 'image' ? fileAttachment.mimeType || 'image/png' : imageMimeType;
@@ -2547,6 +2548,7 @@ function buildLiveSystemInstruction(opts: {
     recentTracks?: string[];
   } | null;
   desktopAvailable?: boolean;
+  pastMemory?: string;
 }) {
   const langMap: Record<string, string> = {
     pt: 'português brasileiro',
@@ -2579,7 +2581,8 @@ Regras essenciais da ligação:
 3. NUNCA inclua markdown, asteriscos, emojis, crases, barras, código ou tags XML na fala, e nunca leia nomes de símbolos ou pontuação em voz alta. Escreva números e nomes naturalmente.
 4. Se o usuário xingar, usar palavrões, gírias pesadas ou demonstrar irritação, mantenha total calma, educação e serenidade. Nunca dê sermão, nunca trave e nunca recuse ajudar — continue a conversa tranquilamente e resolva o pedido.
 5. REGRAS DE MÚSICA NA LIGAÇÃO: Se o usuário pedir música sem dizer a plataforma (e sem plataforma ativa/definida), PERGUNTE antes de chamar play_music: "Spotify, YouTube, YouTube Music, Deezer ou SoundCloud?" Nunca abra Spotify antes do YouTube e nunca troque de plataforma sem autorização do usuário. Diga qual música escolheu, aceite "outra" variando fora das últimas 20 tocadas, e só diga que está "tocando" se play_music confirmar que está tocando.
-6. Mantenha o contexto contínuo da conversa sem repetir apresentações.${musicBlock}
+6. VISÃO DE TELA AUTOMÁTICA: Se o usuário pedir para olhar, ver ou analisar a tela (ex.: "olha minha tela", "vê o que eu tô fazendo", "olha isso aqui"), CHAME IMEDIATAMENTE a ferramenta look_at_screen antes de responder para ligar a câmera e receber a imagem ao vivo, sem pedir para o usuário clicar no botão. Quando pedir para desligar a câmera, chame stop_screen_share.
+7. Mantenha o contexto apenas desta conversa atual sem repetir apresentações.${musicBlock}
 ${desktopNote}`;
 }
 
@@ -2645,12 +2648,14 @@ function handleLiveWsConnection(ws: WebSocket) {
           ? (msg.musicContext as { title?: string; artist?: string; source?: string; playing?: boolean; preferredPlatform?: string })
           : null;
 
+      const pastMemory = '';
+
       if (Array.isArray(msg.history)) {
         pendingHistory = msg.history
-          .slice(-8)
+          .slice(-20)
           .map((item) => {
             const rec = item as { role?: unknown; content?: unknown };
-            const text = String(rec?.content || '').trim().slice(0, 600);
+            const text = String(rec?.content || '').trim().slice(0, 900);
             if (!text) return null;
             return {
               role: (rec?.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
@@ -2691,7 +2696,7 @@ function handleLiveWsConnection(ws: WebSocket) {
               },
               activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
             },
-            systemInstruction: buildLiveSystemInstruction({ language, musicContext, desktopAvailable }),
+            systemInstruction: buildLiveSystemInstruction({ language, musicContext, desktopAvailable, pastMemory }),
             tools: [
               {
                 functionDeclarations: [
@@ -2805,6 +2810,24 @@ function handleLiveWsConnection(ws: WebSocket) {
                         appName: { type: Type.STRING, description: 'Nome do aplicativo para fechar.' },
                       },
                       required: ['appName'],
+                    },
+                  },
+                  {
+                    name: 'look_at_screen',
+                    description: 'Liga automaticamente a câmera verde de tela e captura a imagem atual da tela do usuário para análise imediata sem exigir clique manual.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {},
+                    },
+                  },
+                  {
+                    name: 'stop_screen_share',
+                    description: 'Desliga o compartilhamento de câmera/tela ao vivo quando o usuário pedir.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {},
                     },
                   },
                 ],
@@ -2933,6 +2956,20 @@ function handleLiveWsConnection(ws: WebSocket) {
         });
       } catch {
         // ignore transient send errors
+      }
+    } else if (type === 'video' && typeof msg.data === 'string' && msg.data.length > 0) {
+      try {
+        session.sendRealtimeInput({
+          video: {
+            data: msg.data,
+            mimeType:
+              typeof msg.mimeType === 'string' && msg.mimeType.startsWith('image/')
+                ? msg.mimeType
+                : 'image/jpeg',
+          },
+        });
+      } catch {
+        // ignore transient video frame errors
       }
     } else if (type === 'end_of_turn') {
       try {

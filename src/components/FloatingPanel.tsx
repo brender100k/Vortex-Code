@@ -158,7 +158,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
             isMutedLocked
               ? 'Microfone mutado até o Vortex terminar'
               : effectiveStatus === 'listening'
-                ? `${t.recSend} (ou pause de falar)`
+                ? `Microfone ligado · ${t.recSend} (ou X para desligar)`
                 : continuousListening
                   ? 'Escuta contínua ("Vortex") · Ctrl+Alt+V'
                   : `${t.micTooltip} (Ctrl+Alt+V)`
@@ -187,7 +187,11 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           {(isMicOn || reconnecting || isMutedLocked) && (
             <span
               className={`absolute right-0.5 top-0.5 h-2 w-2 rounded-full border border-[#121317] ${
-                isMutedLocked ? 'bg-[#EF4444]' : reconnecting ? 'bg-[#F59E0B]' : 'bg-[#22C55E]'
+                isMutedLocked
+                  ? 'bg-[#EF4444]'
+                  : reconnecting
+                    ? 'bg-[#F59E0B]'
+                    : 'animate-pulse bg-[#22C55E]'
               }`}
               title={
                 isMutedLocked

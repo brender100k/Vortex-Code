@@ -25,6 +25,7 @@ export interface LiveStartPayload {
     recentTracks?: string[];
   };
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  pastMemory?: string;
 }
 
 /**
@@ -392,6 +393,15 @@ export class LiveCallClient {
     if (!this.isReady() || !data) return;
     try {
       this.ws?.send(JSON.stringify({ type: 'audio', data }));
+    } catch {
+      // ignore
+    }
+  }
+
+  public sendVideoFrame(data: string, mimeType = 'image/jpeg') {
+    if (!this.isReady() || !data) return;
+    try {
+      this.ws?.send(JSON.stringify({ type: 'video', data, mimeType }));
     } catch {
       // ignore
     }

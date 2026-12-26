@@ -1465,9 +1465,10 @@ async function handleChatStream(body, res) {
           ? `\n\n[CONTEXTO MUSICAL]\nPlataforma preferida: ${musicContext.preferredPlatform || 'ask'}.${musicContext.activePlatform ? ` Ativa: ${musicContext.activePlatform}.` : ''}${recentTracksLine}`
           : '';
 
-    const systemInstruction = voiceMode && !devMode
-      ? `${baseInstruction}${musicCtxLine}\n\nMODO LIGAÇÃO: Fale como uma pessoa em ligação: 1 ou 2 frases curtas, naturais, sem símbolos, sem markdown e sem emojis, no mesmo idioma falado pelo usuário. Nunca leia nomes de símbolos. Se o usuário xingar, responda com calma, sem travar e sem dar sermão.`
-      : `${baseInstruction}${devCtxBlock}${musicCtxLine}`;
+    const systemInstruction =
+      voiceMode && !devMode
+        ? `${baseInstruction}${musicCtxLine}\n\nMODO LIGAÇÃO: Fale como uma pessoa em ligação: 1 ou 2 frases curtas, naturais, sem símbolos, sem markdown e sem emojis, no mesmo idioma falado pelo usuário. Nunca leia nomes de símbolos. Se o usuário xingar, responda com calma, sem travar e sem dar sermão.`
+        : `${baseInstruction}${devCtxBlock}${musicCtxLine}`;
 
     const sourceReasons = [];
     if (fileAttachment) {
@@ -2239,7 +2240,8 @@ Regras essenciais da ligação:
 4. Se o usuário xingar, usar palavrões, gírias pesadas ou demonstrar irritação, mantenha total calma, educação e serenidade. Nunca dê sermão, nunca trave e nunca recuse ajudar — continue a conversa tranquilamente e resolva o pedido.
 5. Para ações simples (abrir app, tocar música, pausar, pular, volume, bloquear tela), dispare a ferramenta na hora e confirme em uma frase curta e natural. Só diga que já está tocando se a ferramenta confirmar que começou; se a ferramenta retornar erro, explique o motivo com simplicidade.
 6. MÚSICA: se o usuário não informou a plataforma e não houver plataforma definida/ativa, pergunte primeiro: "Spotify, YouTube, YouTube Music, Deezer ou SoundCloud?" Nunca troque de plataforma sem autorização. Em pedidos abertos ou por clima (ex.: música triste), varie sem repetir as últimas 20 faixas e aceite "outra".
-7. Mantenha o contexto contínuo da conversa sem repetir apresentações.${musicBlock}
+7. VISÃO DE TELA AUTOMÁTICA: Se o usuário pedir para olhar, ver ou analisar a tela (ex.: "olha minha tela", "vê o que eu tô fazendo", "olha isso aqui"), CHAME IMEDIATAMENTE a ferramenta look_at_screen antes de responder para ligar a câmera e receber a imagem ao vivo, sem pedir para o usuário clicar no botão. Quando pedir para desligar a câmera, chame stop_screen_share.
+8. Mantenha o contexto apenas desta conversa atual sem repetir apresentações.${musicBlock}
 ${desktopNote}`;
 }
 
@@ -2302,11 +2304,13 @@ function handleLiveWsConnection(ws) {
       const desktopAvailable = msg.desktopAvailable !== false;
       const musicContext = msg.musicContext && typeof msg.musicContext === 'object' ? msg.musicContext : null;
 
+      const pastMemory = '';
+
       if (Array.isArray(msg.history)) {
         pendingHistory = msg.history
-          .slice(-8)
+          .slice(-20)
           .map((item) => {
-            const text = String(item?.content || '').trim().slice(0, 600);
+            const text = String(item?.content || '').trim().slice(0, 900);
             if (!text) return null;
             return {
               role: item?.role === 'assistant' ? 'model' : 'user',
@@ -2350,7 +2354,7 @@ function handleLiveWsConnection(ws) {
               },
               activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
             },
-            systemInstruction: buildLiveSystemInstruction({ language, musicContext, desktopAvailable }),
+            systemInstruction: buildLiveSystemInstruction({ language, musicContext, desktopAvailable, pastMemory }),
             tools: [
               {
                 functionDeclarations: [
@@ -2466,6 +2470,24 @@ function handleLiveWsConnection(ws) {
                       required: ['appName'],
                     },
                   },
+                  {
+                    name: 'look_at_screen',
+                    description: 'Liga automaticamente a câmera verde de tela e captura a imagem atual da tela do usuário para análise imediata sem exigir clique manual.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {},
+                    },
+                  },
+                  {
+                    name: 'stop_screen_share',
+                    description: 'Desliga o compartilhamento de câmera/tela ao vivo quando o usuário pedir.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {},
+                    },
+                  },
                 ],
               },
             ],
@@ -2577,6 +2599,20 @@ function handleLiveWsConnection(ws) {
         });
       } catch {
         // ignore
+      }
+    } else if (type === 'video' && typeof msg.data === 'string' && msg.data.length > 0) {
+      try {
+        session.sendRealtimeInput({
+          video: {
+            data: msg.data,
+            mimeType:
+              typeof msg.mimeType === 'string' && msg.mimeType.startsWith('image/')
+                ? msg.mimeType
+                : 'image/jpeg',
+          },
+        });
+      } catch {
+        // ignore transient video frame errors
       }
     } else if (type === 'end_of_turn') {
       try {
@@ -3166,7 +3202,14 @@ function createFloatingWindow() {
         border: 1.5px solid #121317;
         display: none;
       }
-      .mic-dot.on { display: block; }
+      .mic-dot.on {
+        display: block;
+        animation: vortexMicPulse 1.3s ease-in-out infinite;
+      }
+      @keyframes vortexMicPulse {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(1.22); opacity: 0.72; }
+      }
       .mic-dot.warn { background: #F59E0B; display: block; }
       .mic-dot.muted { background: #EF4444; display: block; }
       .voice-meta {
@@ -3478,11 +3521,11 @@ function createFloatingWindow() {
 
         if (status === 'listening') {
           micBtn.classList.add('listening');
-          micBtn.title = 'Ouvindo — fale ou clique para enviar (Ctrl+Alt+V)';
+          micBtn.title = 'Microfone ligado · Ouvindo — fale ou clique para enviar (X desliga)';
           micIcon.innerHTML = SEND_SVG;
           statusLabel.textContent = currentState.note || 'Ouvindo';
           voiceMeta.classList.add('active');
-          closeBtn.title = 'Cancelar comando de voz';
+          closeBtn.title = 'Desligar microfone';
         } else if (isMutedLocked) {
           micBtn.classList.add('muted');
           micBtn.title = 'Microfone mutado até o Vortex terminar';

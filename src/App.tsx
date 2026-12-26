@@ -219,6 +219,35 @@ const DEFAULT_PROFILE: UserProfile = {
   continuousListening: false,
 };
 
+function wantsStopLiveScreenView(text: string): boolean {
+  const clean = String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return /\b(desliga|desligue|desligar|para|pare|parar|fecha|feche|fechar|oculta|stop|turn off|close)\b.*\b(camera|tela ao vivo|visao de tela|compartilhamento)\b|\bpara de (olhar|ver) (a )?(minha )?tela\b/i.test(
+    clean
+  );
+}
+
+function wantsLiveScreenView(text: string): boolean {
+  const clean = String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (!clean.trim() || wantsStopLiveScreenView(clean)) return false;
+  return (
+    /\b(olha|olhe|olhar|veja|ver|ve|analisa|analise|analisar|confere|confira|conferir|observa|observe|observar|da uma olhada|me ajuda com|le|leia|ler)\b.*\b(minha tela|a tela|na tela|essa tela|tela agora|o que (eu )?(to|estou|tava|estava) fazendo|aqui na tela)\b/i.test(
+      clean
+    ) ||
+    /\b(liga|ligue|ligar|ativa|ative|ativar|abre|abra|abrir|compartilha|compartilhe|compartilhar)\b.*\b(camera|tela ao vivo|visao de tela|compartilhamento de tela)\b/i.test(
+      clean
+    ) ||
+    /\b(look at|see|watch|check|analyze|read|share|turn on)\b.*\b(my screen|the screen|on screen|screen camera)\b/i.test(
+      clean
+    )
+  );
+}
+
 function VortexWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [splashDone, setSplashDone] = useState(false);
@@ -243,6 +272,7 @@ function VortexWorkspace() {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [liveScreenActive, setLiveScreenActive] = useState(false);
+  const [floatingPanelTransitioning, setFloatingPanelTransitioning] = useState(false);
   const [attachment, setAttachment] = useState<AttachmentPayload | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
@@ -475,12 +505,14 @@ function VortexWorkspace() {
   const bgSpeechRecRef = useRef<ReturnType<typeof createSpeechRecognizer>>(null);
   const bgVoiceStatusRef = useRef<FloatingVoiceStatus>('idle');
   const bgVoiceCancelledRef = useRef(false);
+  const bgKeepMicOpenRef = useRef(false);
   const bgMicMutedRef = useRef(false);
   const bgActionBusyCountRef = useRef(0);
   const bgSpeechActiveCountRef = useRef(0);
   const bgSpeechChainRef = useRef<Promise<void>>(Promise.resolve());
   const wakeSessionRef = useRef<ContinuousWakeSession | null>(null);
   const bgReconnectTimerRef = useRef<number | null>(null);
+  const bgRearmMicTimerRef = useRef<number | null>(null);
   const bgReconnectAttemptsRef = useRef(0);
   const pendingBgRetryAudioRef = useRef<{ blob: Blob; mimeType: string } | null>(null);
   const bgSilenceTimerRef = useRef<number | null>(null);
@@ -497,8 +529,17 @@ function VortexWorkspace() {
   const bgLiveToolPendingRef = useRef(0);
   const bgLiveTurnDoneRef = useRef(false);
   const bgLivePlayingRef = useRef(false);
+  const bgLiveEndOfTurnSentRef = useRef(false);
+  const bgLiveResetTurnVadRef = useRef<(() => void) | null>(null);
+  const resumeBgMicListeningRef = useRef<(() => void) | null>(null);
   const bgLiveUserAccRef = useRef('');
   const bgLiveAiAccRef = useRef('');
+  const bgLiveHistoryRuntimeRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const livePersistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const conversationsRef = useRef<Conversation[]>([]);
+  const floatingRefocusTimerRef = useRef<number | null>(null);
+  const fpAutoDeactivatedRef = useRef(false);
+  const floatingPanelEnabledRef = useRef(false);
 
   const resetDevWorkspaceUi = useCallback(() => {
     setDevProject(null);
@@ -657,6 +698,42 @@ function VortexWorkspace() {
   useEffect(() => {
     bgMicMutedRef.current = bgMicMuted;
   }, [bgMicMuted]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  useEffect(() => {
+    floatingPanelEnabledRef.current = Boolean(profile.floatingPanelEnabled);
+  }, [profile.floatingPanelEnabled]);
+
+  const markFloatingPanelAutoPaused = useCallback(
+    (paused: boolean) => {
+      fpAutoDeactivatedRef.current = paused;
+      if (!user?.uid) return;
+      try {
+        const key = `vortex_fp_autopause_${user.uid}`;
+        if (paused) window.localStorage.setItem(key, '1');
+        else window.localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+    },
+    [user?.uid]
+  );
+
+  const triggerFloatingPanelRefocus = useCallback(() => {
+    if (!floatingPanelEnabledRef.current) return;
+    if (floatingRefocusTimerRef.current !== null) {
+      window.clearTimeout(floatingRefocusTimerRef.current);
+      floatingRefocusTimerRef.current = null;
+    }
+    setFloatingPanelTransitioning(true);
+    floatingRefocusTimerRef.current = window.setTimeout(() => {
+      floatingRefocusTimerRef.current = null;
+      setFloatingPanelTransitioning(false);
+    }, 180);
+  }, []);
 
   const recordRecentTrack = useCallback((entry: Omit<RecentTrackEntry, 'playedAt'>) => {
     const cleanTitle = String(entry.title || '').trim();
@@ -1109,6 +1186,13 @@ function VortexWorkspace() {
       activeConvIdRef.current = null;
       messagesRef.current = [];
       setMessages([]);
+      fpAutoDeactivatedRef.current = false;
+      if (floatingRefocusTimerRef.current !== null) {
+        window.clearTimeout(floatingRefocusTimerRef.current);
+        floatingRefocusTimerRef.current = null;
+      }
+      setFloatingPanelTransitioning(false);
+      bgLiveHistoryRuntimeRef.current = [];
       stopLiveScreenShare();
       setLiveScreenActive(false);
       return;
@@ -1154,6 +1238,7 @@ function VortexWorkspace() {
         }
         if (convsRes.status === 'fulfilled') {
           setConversations(convsRes.value);
+          conversationsRef.current = convsRes.value;
           const currentTabMode = activeTabRef.current;
           const initialConv =
             convsRes.value.find(
@@ -1169,6 +1254,12 @@ function VortexWorkspace() {
           }
           if (currentTabMode === 'dev') {
             void syncDevProjectForConversation(initialConv);
+          }
+          try {
+            fpAutoDeactivatedRef.current =
+              window.localStorage.getItem(`vortex_fp_autopause_${user.uid}`) === '1';
+          } catch {
+            fpAutoDeactivatedRef.current = false;
           }
         }
         if (cfgRes.status === 'fulfilled') {
@@ -1211,9 +1302,9 @@ function VortexWorkspace() {
       void desktop.setFloatingPanel(false);
       return;
     }
-    void desktop.setFloatingPanel(profile.floatingPanelEnabled);
+    void desktop.setFloatingPanel(Boolean(profile.floatingPanelEnabled && !floatingPanelTransitioning));
     void desktop.setBackgroundMode(profile.runInBackground);
-  }, [profile.floatingPanelEnabled, profile.runInBackground, user]);
+  }, [floatingPanelTransitioning, profile.floatingPanelEnabled, profile.runInBackground, user]);
 
   useEffect(() => {
     const desktop = window.vortexDesktop;
@@ -1306,6 +1397,15 @@ function VortexWorkspace() {
     },
     [showToast, user]
   );
+
+  const restoreFloatingPanelAfterEmptyIfNeeded = useCallback(() => {
+    if (fpAutoDeactivatedRef.current) {
+      markFloatingPanelAutoPaused(false);
+      void handleUpdateProfile({ floatingPanelEnabled: true });
+      return true;
+    }
+    return false;
+  }, [handleUpdateProfile, markFloatingPanelAutoPaused]);
 
   const handleApplyCursor = useCallback(
     async (cursorId: string, alsoWindows: boolean) => {
@@ -1408,21 +1508,62 @@ function VortexWorkspace() {
 
     if (liveScreenActive) {
       stopLiveScreenShare();
+      liveScreenRef.current = false;
       setLiveScreenActive(false);
       showToast('Visão de tela ao vivo desligada.');
       return;
     }
 
     const res = await startLiveScreenShare(() => {
+      liveScreenRef.current = false;
       setLiveScreenActive(false);
     });
     if (!res.ok) {
       showToast(res.error || 'Não foi possível ativar a tela ao vivo.', 'error');
       return;
     }
+    liveScreenRef.current = true;
     setLiveScreenActive(true);
     showToast('Câmera verde ativa! A IA agora vê sua tela ao vivo.');
   }, [liveScreenActive, profile.activeModelHasVision, showToast]);
+
+  const activateLiveScreenAutomatically = useCallback(async (): Promise<{
+    ok: boolean;
+    base64?: string;
+    dataUrl?: string;
+    error?: string;
+  }> => {
+    if (!profile.activeModelHasVision) {
+      return {
+        ok: false,
+        error: 'Bloqueado: o modelo selecionado não possui visão. Escolha um modelo com visão nas configurações.',
+      };
+    }
+    if (!liveScreenRef.current) {
+      const started = await startLiveScreenShare(() => {
+        liveScreenRef.current = false;
+        setLiveScreenActive(false);
+      });
+      if (!started.ok) {
+        return { ok: false, error: started.error || 'Não foi possível ativar a câmera de tela.' };
+      }
+      liveScreenRef.current = true;
+      setLiveScreenActive(true);
+    }
+    const frame = await grabLiveScreenFrame();
+    if (!frame.ok || !frame.base64) {
+      return { ok: false, error: 'Não foi possível capturar a imagem da tela agora.' };
+    }
+    return { ok: true, base64: frame.base64, dataUrl: frame.dataUrl };
+  }, [profile.activeModelHasVision]);
+
+  const deactivateLiveScreenAutomatically = useCallback(() => {
+    if (liveScreenRef.current) {
+      stopLiveScreenShare();
+      liveScreenRef.current = false;
+      setLiveScreenActive(false);
+    }
+  }, []);
 
   const normalizeExecutorActionClient = useCallback((action: VortexAction): (VortexAction & { type: DesktopExecutorActionType }) | null => {
     if (action.type === 'open_app') {
@@ -1552,12 +1693,54 @@ function VortexWorkspace() {
       }
       return;
     }
+
+    if (bgKeepMicOpenRef.current) {
+      if (bgRearmMicTimerRef.current !== null) {
+        window.clearTimeout(bgRearmMicTimerRef.current);
+        bgRearmMicTimerRef.current = null;
+      }
+      if (bgLiveClientRef.current && bgLiveStreamRef.current) {
+        bgLiveStreamRef.current.getAudioTracks().forEach((tr) => {
+          if (!tr.enabled) tr.enabled = true;
+        });
+        bgLiveEndOfTurnSentRef.current = false;
+        bgLiveResetTurnVadRef.current?.();
+        bgMicMutedRef.current = false;
+        setBgMicMuted(false);
+        setBgVoiceStatus('listening');
+        setBgVoiceNote(t.fpListening);
+        setBgVoiceLevel(0.2);
+        return;
+      }
+      bgMicMutedRef.current = false;
+      setBgMicMuted(false);
+      setBgVoiceStatus('listening');
+      setBgVoiceNote(t.fpListening);
+      setBgVoiceLevel(0.18);
+      if (!bgRecRef.current && !bgSpeechRecRef.current) {
+        bgRearmMicTimerRef.current = window.setTimeout(() => {
+          bgRearmMicTimerRef.current = null;
+          if (
+            bgVoiceCancelledRef.current ||
+            !bgKeepMicOpenRef.current ||
+            bgMicMutedRef.current ||
+            bgActionBusyCountRef.current > 0 ||
+            bgSpeechActiveCountRef.current > 0
+          ) {
+            return;
+          }
+          resumeBgMicListeningRef.current?.();
+        }, 200);
+      }
+      return;
+    }
+
     bgMicMutedRef.current = false;
     setBgMicMuted(false);
     setBgVoiceStatus('idle');
     setBgVoiceLevel(0);
     setBgVoiceNote('');
-  }, []);
+  }, [t.fpListening]);
 
   const beginBgActionLock = useCallback(() => {
     bgActionBusyCountRef.current += 1;
@@ -2304,7 +2487,7 @@ function VortexWorkspace() {
 
       // Lock synchronously BEFORE any await to prevent double-submit / double API calls!
       const requestSessionId = workspaceSessionRef.current;
-      const requestTab = isBackgroundVoice ? 'chat' : activeTabRef.current;
+      const requestTab = activeTabRef.current;
       const isStaleSession = () => requestSessionId !== workspaceSessionRef.current;
 
       sendingRef.current = true;
@@ -2339,8 +2522,27 @@ function VortexWorkspace() {
       };
 
       try {
-        // NEVER grab live screen for trivial greetings ("oi", "hello", etc.)!
-        if (!isTrivialInput && !currentAttachment && liveScreenRef.current && profile.activeModelHasVision) {
+        if (wantsStopLiveScreenView(text)) {
+          deactivateLiveScreenAutomatically();
+        } else if (
+          !currentAttachment &&
+          wantsLiveScreenView(text)
+        ) {
+          const autoScreen = await activateLiveScreenAutomatically();
+          if (isStaleSession()) return;
+          if (autoScreen.ok && autoScreen.base64) {
+            currentAttachment = {
+              name: 'tela-ao-vivo.jpg',
+              mimeType: 'image/jpeg',
+              kind: 'image',
+              base64: autoScreen.base64,
+              dataUrl: autoScreen.dataUrl,
+            };
+          } else if (autoScreen.error) {
+            showToast(autoScreen.error, 'error');
+          }
+        } else if (!isTrivialInput && !currentAttachment && liveScreenRef.current && profile.activeModelHasVision) {
+          // NEVER grab live screen for trivial greetings ("oi", "hello", etc.)!
           const liveFrame = await grabLiveScreenFrame();
           if (isStaleSession()) return;
           if (liveFrame.ok && liveFrame.base64) {
@@ -2361,7 +2563,7 @@ function VortexWorkspace() {
         const userText =
           text || `Analise o anexo "${currentAttachment?.name || 'arquivo'}", senhor.`;
 
-        const isDevMode = requestTab === 'dev' && !isVoiceMode && !isBackgroundVoice;
+        const isDevMode = requestTab === 'dev' && !isVoiceMode;
 
         // If user just replied with a platform after we asked "which platform?"
         const standalonePlat = !isDevMode ? detectStandalonePlatformReply(userText) : undefined;
@@ -2401,7 +2603,10 @@ function VortexWorkspace() {
             activeConvIdRef.current = convIdFast;
             setConversations((prev) => [created, ...prev]);
             setActiveConvId(convIdFast);
+            restoreFloatingPanelAfterEmptyIfNeeded();
           }
+          const isViewingFastConv =
+            activeTabRef.current === 'chat' && activeConvIdRef.current === convIdFast;
 
           const savedUser = await appendMessage(user.uid, convIdFast, {
             role: 'user',
@@ -2422,8 +2627,10 @@ function VortexWorkspace() {
             streaming: true,
             liveStatus: instantCmd.kind === 'play_suggestion' ? 'Procurando...' : 'Executando...',
           };
-          messagesRef.current = [...messagesRef.current.filter((m) => !m.streaming), savedUser];
-          setMessages([...messagesRef.current, pendingPlaceholder]);
+          if (isViewingFastConv) {
+            messagesRef.current = [...messagesRef.current.filter((m) => !m.streaming), savedUser];
+            setMessages([...messagesRef.current, pendingPlaceholder]);
+          }
 
           let replyText = '';
           let stepLogs: string[] = [];
@@ -2511,11 +2718,22 @@ function VortexWorkspace() {
             actionStatus: 'none',
           });
           if (isStaleSession()) return;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === tempAssistantId ? { ...savedReply, streaming: false, activityLog: stepLogs } : m
-            )
-          );
+          const completedReply: ChatMessage = { ...savedReply, streaming: false, activityLog: stepLogs };
+          if (isViewingFastConv) {
+            messagesRef.current = messagesRef.current.map((m) =>
+              m.id === tempAssistantId ? completedReply : m
+            );
+            if (!messagesRef.current.some((m) => m.id === savedReply.id)) {
+              messagesRef.current = [...messagesRef.current.filter((m) => m.id !== tempAssistantId), completedReply];
+            }
+            setMessages((prev) =>
+              prev.map((m) => (m.id === tempAssistantId ? completedReply : m))
+            );
+          }
+          void touchConversation(user.uid, convIdFast, {
+            provider: profile.activeProvider,
+            model: profile.activeModel,
+          });
           if (isBackgroundVoice) {
             await enqueueBgSpeech(replyText);
           } else if (isVoiceMode && !aiCallMutedRef.current) {
@@ -2692,6 +2910,7 @@ function VortexWorkspace() {
               return next.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
             });
             setActiveConvId(targetConvId);
+            restoreFloatingPanelAfterEmptyIfNeeded();
           }
 
           const savedUser = await appendMessage(user.uid, targetConvId, {
@@ -2758,8 +2977,14 @@ function VortexWorkspace() {
           );
         }
 
-        // Sem limite artificial de histórico na aba Dev
-        const historyLimit = trivialChat ? 2 : isDevMode ? historySnapshot.length : isVoiceMode || simpleAction ? 4 : 6;
+        // Sem limite artificial de histórico na aba Dev; em Chat e Voz preserva contexto longo da conversa
+        const historyLimit = trivialChat
+          ? 10
+          : isDevMode
+            ? historySnapshot.length
+            : isVoiceMode || isBackgroundVoice || simpleAction
+              ? 20
+              : 24;
         const res = await fetch('/api/ai/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3814,6 +4039,25 @@ function VortexWorkspace() {
     async (call: LiveToolCallItem): Promise<Record<string, unknown>> => {
       const desktop = window.vortexDesktop;
       const args = call.args || {};
+
+      if (call.name === 'look_at_screen') {
+        const res = await activateLiveScreenAutomatically();
+        if (!res.ok || !res.base64) {
+          return { ok: false, error: res.error || 'Não consegui ativar a câmera de tela.' };
+        }
+        return {
+          ok: true,
+          liveScreenActive: true,
+          imageBase64: res.base64,
+          message: 'Câmera verde ligada e imagem atual da tela enviada. Descreva o que vê agora na tela.',
+        };
+      }
+
+      if (call.name === 'stop_screen_share') {
+        deactivateLiveScreenAutomatically();
+        return { ok: true, liveScreenActive: false, message: 'Câmera de compartilhamento de tela desligada.' };
+      }
+
       if (!desktop?.isDesktop) {
         return {
           ok: false,
@@ -4028,59 +4272,84 @@ function VortexWorkspace() {
 
       return { ok: false, error: `Ação desconhecida: ${call.name}` };
     },
-    [preferredMusicPlatform, recordRecentTrack]
+    [
+      activateLiveScreenAutomatically,
+      deactivateLiveScreenAutomatically,
+      preferredMusicPlatform,
+      recordRecentTrack,
+    ]
   );
 
   const handleLiveTurnComplete = useCallback(
-    async (userText: string, assistantText: string) => {
-      if (!user) return;
+    (userText: string, assistantText: string): Promise<void> => {
+      if (!user) return Promise.resolve();
       const cleanUser = userText.trim();
       const cleanAssistant = assistantText.trim();
-      if (!cleanUser && !cleanAssistant) return;
+      if (!cleanUser && !cleanAssistant) return Promise.resolve();
 
-      let convId = activeConvIdRef.current;
-      if (!convId) {
-        const created = await createConversation(
-          user.uid,
-          (cleanUser || cleanAssistant || 'Ligação de voz').slice(0, 48),
-          profile.activeProvider,
-          profile.activeModel,
-          { mode: 'chat' }
-        );
-        convId = created.id;
-        lastTabConvIdRef.current.chat = convId;
-        skipNextLoadConvIdRef.current = convId;
-        activeConvIdRef.current = convId;
-        setConversations((prev) => [created, ...prev]);
-        setActiveConvId(convId);
-      }
+      const sessionAtStart = workspaceSessionRef.current;
+      const run = livePersistChainRef.current.then(async () => {
+        try {
+          if (sessionAtStart !== workspaceSessionRef.current) return;
+          const targetMode: WorkspaceMode = activeTabRef.current;
+          let convId = activeConvIdRef.current;
 
-      const appended: ChatMessage[] = [];
-      if (cleanUser) {
-        const uMsg = await appendMessage(user.uid, convId, {
-          role: 'user',
-          content: cleanUser,
-        });
-        appended.push(uMsg);
-      }
-      if (cleanAssistant) {
-        const aMsg = await appendMessage(user.uid, convId, {
-          role: 'assistant',
-          content: cleanAssistant,
-          actionStatus: 'none',
-        });
-        appended.push(aMsg);
-      }
-      if (appended.length > 0) {
-        messagesRef.current = [...messagesRef.current, ...appended];
-        setMessages((prev) => [...prev, ...appended]);
-        void touchConversation(user.uid, convId, {
-          provider: profile.activeProvider,
-          model: 'gemini-4-live',
-        });
-      }
+          if (!convId) {
+            const created = await createConversation(
+              user.uid,
+              (cleanUser || cleanAssistant || 'Conversa por voz').slice(0, 48),
+              profile.activeProvider,
+              profile.activeModel,
+              { mode: targetMode }
+            );
+            if (sessionAtStart !== workspaceSessionRef.current) return;
+            convId = created.id;
+            lastTabConvIdRef.current[targetMode] = convId;
+            skipNextLoadConvIdRef.current = convId;
+            activeConvIdRef.current = convId;
+            setConversations((prev) => [created, ...prev]);
+            setActiveConvId(convId);
+            restoreFloatingPanelAfterEmptyIfNeeded();
+          }
+
+          const appended: ChatMessage[] = [];
+          if (cleanUser) {
+            const uMsg = await appendMessage(user.uid, convId, {
+              role: 'user',
+              content: cleanUser,
+            });
+            appended.push(uMsg);
+          }
+          if (cleanAssistant) {
+            const aMsg = await appendMessage(user.uid, convId, {
+              role: 'assistant',
+              content: cleanAssistant,
+              actionStatus: 'none',
+            });
+            appended.push(aMsg);
+          }
+          if (appended.length > 0) {
+            if (
+              sessionAtStart === workspaceSessionRef.current &&
+              activeTabRef.current === targetMode &&
+              activeConvIdRef.current === convId
+            ) {
+              messagesRef.current = [...messagesRef.current, ...appended];
+              setMessages((prev) => [...prev, ...appended]);
+            }
+            void touchConversation(user.uid, convId, {
+              provider: profile.activeProvider,
+              model: 'gemini-4-live',
+            });
+          }
+        } catch {
+          // Ignore transient Firestore write failure so voice flow continues
+        }
+      });
+      livePersistChainRef.current = run;
+      return run;
     },
-    [profile.activeModel, profile.activeProvider, user]
+    [profile.activeModel, profile.activeProvider, restoreFloatingPanelAfterEmptyIfNeeded, user]
   );
 
   const cleanupBgVad = useCallback(() => {
@@ -4135,6 +4404,8 @@ function VortexWorkspace() {
     bgLiveToolPendingRef.current = 0;
     bgLiveTurnDoneRef.current = false;
     bgLivePlayingRef.current = false;
+    bgLiveEndOfTurnSentRef.current = false;
+    bgLiveResetTurnVadRef.current = null;
     bgLiveUserAccRef.current = '';
     bgLiveAiAccRef.current = '';
   }, []);
@@ -4155,7 +4426,12 @@ function VortexWorkspace() {
   }, []);
 
   const handleCancelBackgroundVoice = useCallback(() => {
+    bgKeepMicOpenRef.current = false;
     bgVoiceCancelledRef.current = true;
+    if (bgRearmMicTimerRef.current !== null) {
+      window.clearTimeout(bgRearmMicTimerRef.current);
+      bgRearmMicTimerRef.current = null;
+    }
     if (bgSilenceTimerRef.current !== null) {
       window.clearTimeout(bgSilenceTimerRef.current);
       bgSilenceTimerRef.current = null;
@@ -4200,6 +4476,12 @@ function VortexWorkspace() {
     setBgVoiceLevel(0);
     setBgVoiceNote('');
   }, [cleanupBgVad, stopBackgroundLiveSession]);
+
+  const stopBackgroundVoiceForChatSwitch = useCallback(() => {
+    handleCancelBackgroundVoice();
+    bgLiveHistoryRuntimeRef.current = [];
+    pendingMusicPlatformQuestionRef.current = null;
+  }, [handleCancelBackgroundVoice]);
 
   const submitRecordedBackgroundAudio = useCallback(
     async (recorded: { blob: Blob; mimeType: string }) => {
@@ -4297,6 +4579,7 @@ function VortexWorkspace() {
       setBgVoiceReconnecting(false);
 
       if (isDesktopElectron() && !apiKeys.groq?.apiKey && !apiKeys.gemini_voice?.apiKey && !desktopAiStudioStatus.hasKey) {
+        bgKeepMicOpenRef.current = false;
         setBgVoiceStatus('error');
         setBgVoiceNote('Falta chave');
         setBgVoiceWarning('Adicione chave Groq ou AI Studio');
@@ -4395,6 +4678,7 @@ function VortexWorkspace() {
                 if (!bgVoiceCancelledRef.current) setBgVoiceLevel(l);
               },
               onError: () => {
+                bgKeepMicOpenRef.current = false;
                 setBgVoiceReconnecting(false);
                 setBgVoiceStatus('error');
                 setBgVoiceNote('Mic off');
@@ -4420,6 +4704,7 @@ function VortexWorkspace() {
           }, 1600);
         },
         onError: (msg) => {
+          bgKeepMicOpenRef.current = false;
           cleanupBgVad();
           setBgVoiceStatus('error');
           setBgVoiceNote('Mic off');
@@ -4540,7 +4825,7 @@ function VortexWorkspace() {
     ]
   );
 
-  // Primary VoiceCall-speed Gemini Live engine for Floating Panel background voice
+  // Primary VoiceCall-speed Gemini Live engine for Floating Panel background voice (stays active across turns!)
   const startBackgroundLiveSession = useCallback(async () => {
     if (bgLiveClientRef.current || bgRecRef.current) return;
     bgVoiceCancelledRef.current = false;
@@ -4552,6 +4837,7 @@ function VortexWorkspace() {
     bgLiveToolPendingRef.current = 0;
     bgLiveTurnDoneRef.current = false;
     bgLivePlayingRef.current = false;
+    bgLiveEndOfTurnSentRef.current = false;
     bgLiveUserAccRef.current = '';
     bgLiveAiAccRef.current = '';
 
@@ -4566,6 +4852,7 @@ function VortexWorkspace() {
         },
       });
     } catch {
+      bgKeepMicOpenRef.current = false;
       setBgVoiceStatus('error');
       setBgVoiceNote('Mic off');
       setBgVoiceWarning('Permita acesso ao microfone');
@@ -4588,11 +4875,77 @@ function VortexWorkspace() {
     setBgVoiceNote(t.fpListening);
     setBgVoiceLevel(0.18);
 
-    const player = new LivePcmPlayer({
+    const client = new LiveCallClient();
+    bgLiveClientRef.current = client;
+
+    let speechDetected = false;
+    let speechGateOpen = false;
+    let onsetStartMs = 0;
+    let lastVoiceMs = 0;
+    let noiseFloor = 0.025;
+    let pcmPreRoll: string[] = [];
+    let liveReady = false;
+    let fallbackTriggered = false;
+
+    const resetTurnVad = () => {
+      speechDetected = false;
+      speechGateOpen = false;
+      onsetStartMs = 0;
+      lastVoiceMs = 0;
+      pcmPreRoll = [];
+      bgLiveEndOfTurnSentRef.current = false;
+    };
+    bgLiveResetTurnVadRef.current = resetTurnVad;
+
+    let player!: LivePcmPlayer;
+
+    const completeLiveTurn = () => {
+      if (bgVoiceCancelledRef.current || bgLiveClientRef.current !== client) return;
+      if (!bgLiveTurnDoneRef.current) return;
+      bgLiveTurnDoneRef.current = false;
+
+      if (bgLiveGuardTimerRef.current !== null) {
+        window.clearTimeout(bgLiveGuardTimerRef.current);
+        bgLiveGuardTimerRef.current = null;
+      }
+
+      const uText = bgLiveUserAccRef.current.trim();
+      const aText = bgLiveAiAccRef.current.trim();
+      bgLiveUserAccRef.current = '';
+      bgLiveAiAccRef.current = '';
+
+      if (uText) bgLiveHistoryRuntimeRef.current.push({ role: 'user', content: uText });
+      if (aText) bgLiveHistoryRuntimeRef.current.push({ role: 'assistant', content: aText });
+      if (bgLiveHistoryRuntimeRef.current.length > 20) {
+        bgLiveHistoryRuntimeRef.current = bgLiveHistoryRuntimeRef.current.slice(-20);
+      }
+      if (uText || aText) {
+        void handleLiveTurnComplete(uText, aText);
+      }
+
+      if (!bgKeepMicOpenRef.current) {
+        stopBackgroundLiveSession();
+        syncBgCompletionState();
+        return;
+      }
+
+      // Release & keep microphone active and listening for the next turn!
+      bgLiveStreamRef.current?.getAudioTracks().forEach((tr) => {
+        if (!tr.enabled) tr.enabled = true;
+      });
+      resetTurnVad();
+      bgMicMutedRef.current = false;
+      setBgMicMuted(false);
+      setBgVoiceStatus('listening');
+      setBgVoiceNote(t.fpListening);
+      setBgVoiceLevel(0.2);
+    };
+
+    player = new LivePcmPlayer({
       muted: false,
       onPlayingChange: (playing) => {
         bgLivePlayingRef.current = playing;
-        if (bgVoiceCancelledRef.current) return;
+        if (bgVoiceCancelledRef.current || bgLiveClientRef.current !== client) return;
         if (playing) {
           engageBgHardwareMicMute();
           setBgVoiceStatus('speaking');
@@ -4603,18 +4956,14 @@ function VortexWorkspace() {
             window.setTimeout(() => {
               if (
                 bgVoiceCancelledRef.current ||
+                bgLiveClientRef.current !== client ||
                 bgLivePlayingRef.current ||
+                player.hasActiveAudio() ||
                 bgLiveToolPendingRef.current > 0
               ) {
                 return;
               }
-              const uText = bgLiveUserAccRef.current.trim();
-              const aText = bgLiveAiAccRef.current.trim();
-              stopBackgroundLiveSession();
-              if (uText || aText) {
-                void handleLiveTurnComplete(uText, aText);
-              }
-              syncBgCompletionState();
+              completeLiveTurn();
             }, 220);
           } else if (bgLiveToolPendingRef.current > 0) {
             engageBgHardwareMicMute();
@@ -4626,19 +4975,6 @@ function VortexWorkspace() {
     });
     player.unlock();
     bgLivePlayerRef.current = player;
-
-    const client = new LiveCallClient();
-    bgLiveClientRef.current = client;
-
-    let speechDetected = false;
-    let speechGateOpen = false;
-    let endOfTurnSent = false;
-    let onsetStartMs = 0;
-    let lastVoiceMs = 0;
-    let noiseFloor = 0.025;
-    let pcmPreRoll: string[] = [];
-    let liveReady = false;
-    let fallbackTriggered = false;
 
     const fallbackToTurnMode = (reason?: string) => {
       if (fallbackTriggered || bgVoiceCancelledRef.current) return;
@@ -4662,6 +4998,7 @@ function VortexWorkspace() {
     if (audioTrack) {
       audioTrack.addEventListener('ended', () => {
         if (bgVoiceCancelledRef.current || bgMicMutedRef.current) return;
+        bgKeepMicOpenRef.current = false;
         stopBackgroundLiveSession();
         setBgVoiceStatus('error');
         setBgVoiceNote('Mic off');
@@ -4675,13 +5012,20 @@ function VortexWorkspace() {
       });
     }
 
-    const recentSnapshot = messagesRef.current
-      .filter((m) => m.content && !m.content.includes('```'))
-      .slice(-8)
-      .map((m) => ({
-        role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
-        content: m.content,
-      }));
+    const recentFromMessages =
+      activeTabRef.current === 'chat'
+        ? messagesRef.current
+            .filter((m) => m.content && !m.content.includes('```'))
+            .slice(-20)
+            .map((m) => ({
+              role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+              content: m.content,
+            }))
+        : [];
+    const recentSnapshot =
+      recentFromMessages.length >= bgLiveHistoryRuntimeRef.current.length
+        ? recentFromMessages
+        : bgLiveHistoryRuntimeRef.current.slice(-20);
 
     client.connect(
       {
@@ -4701,7 +5045,7 @@ function VortexWorkspace() {
         onReady: () => {
           if (bgVoiceCancelledRef.current || bgLiveClientRef.current !== client) return;
           liveReady = true;
-          if (endOfTurnSent && pcmPreRoll.length > 0) {
+          if (bgLiveEndOfTurnSentRef.current && pcmPreRoll.length > 0) {
             for (const frame of pcmPreRoll) client.sendPcmBase64(frame);
             pcmPreRoll = [];
             client.sendEndOfTurn();
@@ -4743,8 +5087,20 @@ function VortexWorkspace() {
           void Promise.all(
             calls.map(async (call) => {
               try {
-                const res = await handleExecuteLiveToolCall(call);
-                return { id: call.id, name: call.name, response: res };
+                const rawRes = await handleExecuteLiveToolCall(call);
+                const resCopy = { ...rawRes };
+                const capturedB64 =
+                  typeof resCopy.imageBase64 === 'string' ? resCopy.imageBase64 : '';
+                if (
+                  capturedB64 &&
+                  !bgVoiceCancelledRef.current &&
+                  bgLiveClientRef.current === client &&
+                  client.isReady()
+                ) {
+                  client.sendVideoFrame(capturedB64, 'image/jpeg');
+                }
+                delete resCopy.imageBase64;
+                return { id: call.id, name: call.name, response: resCopy };
               } catch (err) {
                 return {
                   id: call.id,
@@ -4767,7 +5123,7 @@ function VortexWorkspace() {
                     bgLiveToolPendingRef.current === 0
                   ) {
                     const uText = bgLiveUserAccRef.current.trim();
-                    const aText = bgLiveAiAccRef.current.trim();
+                    const aText = bgLiveAiAccRef.current.trim() || 'Pronto, já foi feito, senhor.';
                     stopBackgroundLiveSession();
                     if (uText || aText) void handleLiveTurnComplete(uText, aText);
                     void enqueueBgSpeech('Pronto, já foi feito, senhor.');
@@ -4783,24 +5139,33 @@ function VortexWorkspace() {
           if (bgVoiceCancelledRef.current || bgLiveClientRef.current !== client) return;
           bgLiveTurnDoneRef.current = true;
           if (!bgLivePlayingRef.current && !player.hasActiveAudio() && bgLiveToolPendingRef.current === 0) {
-            const uText = bgLiveUserAccRef.current.trim();
-            const aText = bgLiveAiAccRef.current.trim();
-            stopBackgroundLiveSession();
-            if (uText || aText) {
-              void handleLiveTurnComplete(uText, aText);
-            }
-            syncBgCompletionState();
+            window.setTimeout(() => {
+              if (
+                bgVoiceCancelledRef.current ||
+                bgLiveClientRef.current !== client ||
+                bgLivePlayingRef.current ||
+                player.hasActiveAudio() ||
+                bgLiveToolPendingRef.current > 0
+              ) {
+                return;
+              }
+              completeLiveTurn();
+            }, 180);
           }
         },
         onDisconnected: (reason) => {
           if (bgVoiceCancelledRef.current || bgLiveClientRef.current !== client) return;
-          if (!bgLiveAiAccRef.current && !bgLivePlayingRef.current) {
+          const uText = bgLiveUserAccRef.current.trim();
+          const aText = bgLiveAiAccRef.current.trim();
+          if (!aText && !bgLivePlayingRef.current) {
             fallbackToTurnMode(reason);
           } else {
-            const uText = bgLiveUserAccRef.current.trim();
-            const aText = bgLiveAiAccRef.current.trim();
+            if (uText || aText) {
+              if (uText) bgLiveHistoryRuntimeRef.current.push({ role: 'user', content: uText });
+              if (aText) bgLiveHistoryRuntimeRef.current.push({ role: 'assistant', content: aText });
+              void handleLiveTurnComplete(uText, aText);
+            }
             stopBackgroundLiveSession();
-            if (uText || aText) void handleLiveTurnComplete(uText, aText);
             syncBgCompletionState();
           }
         },
@@ -4830,7 +5195,7 @@ function VortexWorkspace() {
       bgLiveProcRef.current = processor;
 
       processor.onaudioprocess = (ev) => {
-        if (bgVoiceCancelledRef.current || bgMicMutedRef.current || endOfTurnSent) return;
+        if (bgVoiceCancelledRef.current || bgMicMutedRef.current || bgLiveEndOfTurnSentRef.current) return;
         const pcmB64 = resampleTo16kPcmBase64(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
         if (!pcmB64) return;
         pcmPreRoll.push(pcmB64);
@@ -4846,8 +5211,8 @@ function VortexWorkspace() {
       let lastLevelPushTs = 0;
 
       const sendLiveEndNow = () => {
-        if (endOfTurnSent || bgVoiceCancelledRef.current) return;
-        endOfTurnSent = true;
+        if (bgLiveEndOfTurnSentRef.current || bgVoiceCancelledRef.current) return;
+        bgLiveEndOfTurnSentRef.current = true;
         speechDetected = false;
         speechGateOpen = false;
         engageBgHardwareMicMute();
@@ -4857,7 +5222,24 @@ function VortexWorkspace() {
         if (client.isReady()) {
           for (const frame of pcmPreRoll) client.sendPcmBase64(frame);
           pcmPreRoll = [];
-          client.sendEndOfTurn();
+          if (liveScreenRef.current && profile.activeModelHasVision) {
+            void grabLiveScreenFrame().then((snap) => {
+              if (
+                snap.ok &&
+                snap.base64 &&
+                !bgVoiceCancelledRef.current &&
+                bgLiveClientRef.current === client &&
+                client.isReady()
+              ) {
+                client.sendVideoFrame(snap.base64, 'image/jpeg');
+              }
+              if (!bgVoiceCancelledRef.current && bgLiveClientRef.current === client && client.isReady()) {
+                client.sendEndOfTurn();
+              }
+            });
+          } else {
+            client.sendEndOfTurn();
+          }
         }
         if (bgLiveGuardTimerRef.current !== null) window.clearTimeout(bgLiveGuardTimerRef.current);
         bgLiveGuardTimerRef.current = window.setTimeout(() => {
@@ -4868,12 +5250,24 @@ function VortexWorkspace() {
             bgLiveToolPendingRef.current === 0 &&
             !bgLiveAiAccRef.current
           ) {
+            if (liveReady && !bgLiveUserAccRef.current.trim()) {
+              // No speech heard on empty manual click — simply unlock mic back to listening
+              bgLiveStreamRef.current?.getAudioTracks().forEach((tr) => {
+                if (!tr.enabled) tr.enabled = true;
+              });
+              resetTurnVad();
+              bgMicMutedRef.current = false;
+              setBgMicMuted(false);
+              setBgVoiceStatus('listening');
+              setBgVoiceNote(t.fpListening);
+              setBgVoiceLevel(0.18);
+              return;
+            }
             fallbackToTurnMode('Tempo limite Live — alternando para resposta rápida');
           }
         }, 9000);
       };
 
-      // Expose manual finish handler via ref-less attachment on client instance for second click / Ctrl+Alt+V
       (client as unknown as { __finishBgTurn?: () => void }).__finishBgTurn = sendLiveEndNow;
 
       bgLiveLevelTimerRef.current = window.setInterval(() => {
@@ -4886,7 +5280,7 @@ function VortexWorkspace() {
       const vadLoop = () => {
         if (bgVoiceCancelledRef.current || bgLiveClientRef.current !== client) return;
         const now = performance.now();
-        if (!bgMicMutedRef.current && !endOfTurnSent) {
+        if (!bgMicMutedRef.current && !bgLiveEndOfTurnSentRef.current) {
           analyser.getByteFrequencyData(freqData);
           const energy = computeSpeechBandEnergy(freqData, ctx.sampleRate, analyser.fftSize);
           if (now - lastLevelPushTs >= 40) {
@@ -4919,7 +5313,6 @@ function VortexWorkspace() {
             onsetStartMs = 0;
             if (speechDetected && now - lastVoiceMs >= 650) {
               sendLiveEndNow();
-              return;
             }
           }
         }
@@ -4932,6 +5325,7 @@ function VortexWorkspace() {
   }, [
     apiKeys.gemini_voice?.apiKey,
     engageBgHardwareMicMute,
+    enqueueBgSpeech,
     handleExecuteLiveToolCall,
     handleLiveTurnComplete,
     language,
@@ -4943,6 +5337,18 @@ function VortexWorkspace() {
     t.fpListening,
     t.fpSpeaking,
   ]);
+
+  resumeBgMicListeningRef.current = () => {
+    const canTryLive =
+      activeTabRef.current === 'chat' &&
+      profile.activeProvider === 'free_gemini' &&
+      (!isDesktopElectron() || Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey));
+    if (canTryLive) {
+      void startBackgroundLiveSession();
+    } else {
+      void startBackgroundRecordingSession({ autoSendOnSilence: true });
+    }
+  };
 
   const handleToggleBackgroundVoice = useCallback(async () => {
     unlockAudioOutput();
@@ -4963,7 +5369,7 @@ function VortexWorkspace() {
       return;
     }
 
-    // Second click / Ctrl+Alt+V while listening: immediately send & mute mic
+    // Second click / Ctrl+Alt+V while listening: immediately send & mute mic (keeps mic open for next turn after AI replies!)
     if (cur === 'listening') {
       if (bgLiveClientRef.current) {
         const clientWithFinish = bgLiveClientRef.current as unknown as { __finishBgTurn?: () => void };
@@ -5001,8 +5407,10 @@ function VortexWorkspace() {
       }
     }
 
-    // Start background voice session (NEVER opens VoiceCallModal, NEVER focuses mainWindow!)
+    // Start background voice session & keep mic open between turns until user presses X
+    bgKeepMicOpenRef.current = true;
     const canTryLive =
+      activeTabRef.current === 'chat' &&
       profile.activeProvider === 'free_gemini' &&
       (!isDesktopElectron() || Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey));
 
@@ -5092,6 +5500,7 @@ function VortexWorkspace() {
             });
           } else {
             const canTryLive =
+              activeTabRef.current === 'chat' &&
               profile.activeProvider === 'free_gemini' &&
               (!isDesktopElectron() || Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey));
             if (canTryLive) {
@@ -5361,8 +5770,9 @@ function VortexWorkspace() {
 
   const handleSwitchTab = (nextTab: WorkspaceMode) => {
     if (nextTab === activeTabRef.current) return;
-    // Forget any in-flight work/streams from the tab being left
+    // Forget any in-flight work/streams/voice sessions from the tab being left
     cancelActiveWorkspaceSession();
+    stopBackgroundVoiceForChatSwitch();
     lastTabConvIdRef.current[activeTabRef.current] = activeConvIdRef.current;
 
     activeTabRef.current = nextTab;
@@ -5396,6 +5806,7 @@ function VortexWorkspace() {
     } else {
       resetDevWorkspaceUi();
     }
+    triggerFloatingPanelRefocus();
   };
 
   const handleSelectConversation = (conv: Conversation) => {
@@ -5410,6 +5821,7 @@ function VortexWorkspace() {
     }
 
     cancelActiveWorkspaceSession();
+    stopBackgroundVoiceForChatSwitch();
     activeTabRef.current = convMode;
     setActiveTab(convMode);
     setPlusMenuOpen(false);
@@ -5427,23 +5839,31 @@ function VortexWorkspace() {
     } else {
       resetDevWorkspaceUi();
     }
+    triggerFloatingPanelRefocus();
   };
 
   const handleNewChat = () => {
     cancelActiveWorkspaceSession();
+    stopBackgroundVoiceForChatSwitch();
     setPlusMenuOpen(false);
     setOpenConvMenuId(null);
     setSidebarOpen(false);
+    activeTabRef.current = 'chat';
+    setActiveTab('chat');
     activeConvIdRef.current = null;
     setActiveConvId(null);
-    lastTabConvIdRef.current[activeTabRef.current] = null;
+    lastTabConvIdRef.current.chat = null;
     messagesRef.current = [];
     setMessages([]);
     resetDevWorkspaceUi();
+    if (!restoreFloatingPanelAfterEmptyIfNeeded()) {
+      triggerFloatingPanelRefocus();
+    }
   };
 
   const handleCreateProject = async () => {
     cancelActiveWorkspaceSession();
+    stopBackgroundVoiceForChatSwitch();
     const sessionAtStart = workspaceSessionRef.current;
     if (activeTabRef.current !== 'dev') {
       lastTabConvIdRef.current[activeTabRef.current] = activeConvIdRef.current;
@@ -5497,6 +5917,9 @@ function VortexWorkspace() {
         setActiveConvId(created.id);
         messagesRef.current = [];
         setMessages([]);
+        if (!restoreFloatingPanelAfterEmptyIfNeeded()) {
+          triggerFloatingPanelRefocus();
+        }
       }
       showToast(`Projeto aberto: ${nextProj.name}`);
       return;
@@ -5510,6 +5933,7 @@ function VortexWorkspace() {
     templateId: DevTemplateId = 'blank'
   ) => {
     cancelActiveWorkspaceSession();
+    stopBackgroundVoiceForChatSwitch();
     const sessionAtStart = workspaceSessionRef.current;
     setCreateProjectModalOpen(false);
     setPlusMenuOpen(false);
@@ -5561,6 +5985,9 @@ function VortexWorkspace() {
       setActiveConvId(created.id);
       messagesRef.current = [];
       setMessages([]);
+      if (!restoreFloatingPanelAfterEmptyIfNeeded()) {
+        triggerFloatingPanelRefocus();
+      }
     }
     showToast(
       virtualEntries.length > 0
@@ -6195,15 +6622,54 @@ function VortexWorkspace() {
     if (!user || !target) return;
     await deleteConversation(user.uid, target.id);
     delete devProjectsByConvRef.current[target.id];
-    setConversations((prev) => prev.filter((c) => c.id !== target.id));
-    if (activeConvId === target.id) {
+
+    const nextConvs = conversations.filter((c) => c.id !== target.id);
+    setConversations(nextConvs);
+
+    const targetMode: WorkspaceMode = target.mode === 'dev' ? 'dev' : 'chat';
+    const remainingInTargetMode = nextConvs.filter(
+      (c) => (c.mode === 'dev' ? 'dev' : 'chat') === targetMode
+    );
+    const allClearedInTab =
+      nextConvs.length === 0 ||
+      (targetMode === activeTabRef.current && remainingInTargetMode.length === 0);
+
+    if (activeConvId === target.id || allClearedInTab) {
+      stopBackgroundVoiceForChatSwitch();
+    }
+
+    if (allClearedInTab) {
       cancelActiveWorkspaceSession();
       activeConvIdRef.current = null;
       setActiveConvId(null);
       messagesRef.current = [];
       setMessages([]);
-      lastTabConvIdRef.current[activeTab] = null;
+      lastTabConvIdRef.current[targetMode] = null;
       resetDevWorkspaceUi();
+      if (floatingPanelEnabledRef.current) {
+        markFloatingPanelAutoPaused(true);
+        void handleUpdateProfile({ floatingPanelEnabled: false });
+      }
+      return;
+    }
+
+    if (activeConvId === target.id) {
+      cancelActiveWorkspaceSession();
+      const nextConv = remainingInTargetMode[0] || null;
+      const nextId = nextConv?.id || null;
+      activeConvIdRef.current = nextId;
+      setActiveConvId(nextId);
+      messagesRef.current = [];
+      setMessages([]);
+      lastTabConvIdRef.current[targetMode] = nextId;
+      if (targetMode === 'dev') {
+        void syncDevProjectForConversation(nextConv);
+      } else {
+        resetDevWorkspaceUi();
+      }
+      triggerFloatingPanelRefocus();
+    } else if (floatingPanelEnabledRef.current) {
+      triggerFloatingPanelRefocus();
     }
   };
 
@@ -6751,11 +7217,12 @@ function VortexWorkspace() {
             </button>
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                markFloatingPanelAutoPaused(false);
                 void handleUpdateProfile({
                   floatingPanelEnabled: !profile.floatingPanelEnabled,
-                })
-              }
+                });
+              }}
               className={`hidden items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:inline-flex ${
                 profile.floatingPanelEnabled
                   ? 'border-[#3B404C] bg-[#22252C] text-white'
@@ -7731,7 +8198,7 @@ function VortexWorkspace() {
       </main>
 
       <FloatingPanel
-        visible={profile.floatingPanelEnabled && !isDesktopElectron()}
+        visible={profile.floatingPanelEnabled && !floatingPanelTransitioning && !isDesktopElectron()}
         language={language}
         initialX={profile.floatingPanelX}
         initialY={profile.floatingPanelY}
@@ -7747,7 +8214,10 @@ function VortexWorkspace() {
         reconnecting={bgVoiceReconnecting}
         warningText={bgVoiceWarning}
         onMoveEnd={(x, y) => void handleUpdateProfile({ floatingPanelX: x, floatingPanelY: y })}
-        onClose={() => void handleUpdateProfile({ floatingPanelEnabled: false })}
+        onClose={() => {
+          markFloatingPanelAutoPaused(false);
+          void handleUpdateProfile({ floatingPanelEnabled: false });
+        }}
         onCancelVoice={handleCancelBackgroundVoice}
         onToggleMic={() => void handleToggleBackgroundVoice()}
         onToggleLiveScreen={handleToggleLiveScreen}
@@ -7779,7 +8249,7 @@ function VortexWorkspace() {
           activePlatform: activeMusicPlatform || undefined,
           recentTracks: recentTracks.slice(0, 20).map((r) => r.title),
         }}
-        recentMessages={messages.slice(-8).map((m) => ({
+        recentMessages={messages.slice(-20).map((m) => ({
           role: m.role,
           content: m.content,
         }))}
@@ -7787,6 +8257,10 @@ function VortexWorkspace() {
         onStopAiAudio={handleStopAiAudio}
         onExecuteLiveToolCall={handleExecuteLiveToolCall}
         onLiveTurnComplete={handleLiveTurnComplete}
+        onGrabLiveScreenFrame={async () => {
+          const snap = await grabLiveScreenFrame();
+          return snap.ok && snap.base64 ? snap.base64 : null;
+        }}
       />
 
       <PermissionModal

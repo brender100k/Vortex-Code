@@ -54,6 +54,7 @@ interface VoiceCallModalProps {
   onStopAiAudio: () => void;
   onExecuteLiveToolCall?: (call: LiveToolCallItem) => Promise<Record<string, unknown>>;
   onLiveTurnComplete?: (userText: string, assistantText: string) => Promise<void>;
+  onGrabLiveScreenFrame?: () => Promise<string | null>;
 }
 
 const MAX_LIVE_RECONNECTS = 2;
@@ -87,6 +88,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   onStopAiAudio,
   onExecuteLiveToolCall,
   onLiveTurnComplete,
+  onGrabLiveScreenFrame,
 }) => {
   const t = getTranslations(language);
   const [manualMicMuted, setManualMicMuted] = useState(false);
@@ -116,6 +118,8 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   const onStopAiAudioRef = useRef(onStopAiAudio);
   const onExecuteLiveToolCallRef = useRef(onExecuteLiveToolCall);
   const onLiveTurnCompleteRef = useRef(onLiveTurnComplete);
+  const onGrabLiveScreenFrameRef = useRef(onGrabLiveScreenFrame);
+  const liveScreenActiveRef = useRef(Boolean(liveScreenActive));
   const groqKeyRef = useRef(groqApiKey || '');
   const geminiKeyRef = useRef(geminiApiKey || '');
   const hasGeminiKeyRef = useRef(Boolean(hasGeminiKey));
@@ -141,6 +145,12 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   useEffect(() => {
     onLiveTurnCompleteRef.current = onLiveTurnComplete;
   }, [onLiveTurnComplete]);
+  useEffect(() => {
+    onGrabLiveScreenFrameRef.current = onGrabLiveScreenFrame;
+  }, [onGrabLiveScreenFrame]);
+  useEffect(() => {
+    liveScreenActiveRef.current = Boolean(liveScreenActive);
+  }, [liveScreenActive]);
   useEffect(() => {
     groqKeyRef.current = groqApiKey || '';
     geminiKeyRef.current = geminiApiKey || '';
@@ -669,10 +679,10 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
 
       const historySnapshot =
         liveHistoryRuntimeRef.current.length > 0
-          ? liveHistoryRuntimeRef.current.slice(-8)
+          ? liveHistoryRuntimeRef.current.slice(-20)
           : recentMessagesRef.current
               .filter((m) => m.content && !m.content.includes('```'))
-              .slice(-8)
+              .slice(-20)
               .map((m) => ({
                 role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
                 content: m.content,
@@ -760,8 +770,15 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
             void Promise.all(
               calls.map(async (call) => {
                 try {
-                  const result = await onExecuteLiveToolCallRef.current!(call);
-                  return { id: call.id, name: call.name, response: result };
+                  const rawResult = await onExecuteLiveToolCallRef.current!(call);
+                  const resultCopy = { ...rawResult };
+                  const capturedB64 =
+                    typeof resultCopy.imageBase64 === 'string' ? resultCopy.imageBase64 : '';
+                  if (capturedB64 && openRef.current && liveClientRef.current === client && client.isReady()) {
+                    client.sendVideoFrame(capturedB64, 'image/jpeg');
+                  }
+                  delete resultCopy.imageBase64;
+                  return { id: call.id, name: call.name, response: resultCopy };
                 } catch (err) {
                   return {
                     id: call.id,
@@ -852,7 +869,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
     unlockAudioOutput();
     liveHistoryRuntimeRef.current = recentMessagesRef.current
       .filter((m) => m.content && !m.content.includes('```'))
-      .slice(-8)
+      .slice(-20)
       .map((m) => ({
         role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
         content: m.content,
@@ -1011,9 +1028,20 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
                     if (callModeRef.current === 'live') {
                       if (!liveEndOfTurnSentRef.current && liveClientRef.current?.isReady()) {
                         liveEndOfTurnSentRef.current = true;
-                        liveClientRef.current.sendEndOfTurn();
                         setLiveThinking(true);
                         engageAutoMicMute();
+                        if (liveScreenActiveRef.current && onGrabLiveScreenFrameRef.current) {
+                          void onGrabLiveScreenFrameRef.current().then((b64) => {
+                            if (b64 && openRef.current && liveClientRef.current?.isReady()) {
+                              liveClientRef.current.sendVideoFrame(b64, 'image/jpeg');
+                            }
+                            if (openRef.current && liveClientRef.current?.isReady()) {
+                              liveClientRef.current.sendEndOfTurn();
+                            }
+                          });
+                        } else {
+                          liveClientRef.current.sendEndOfTurn();
+                        }
                       }
                     } else if (isDesktopElectron() && mediaSessionRef.current) {
                       engageAutoMicMute();
