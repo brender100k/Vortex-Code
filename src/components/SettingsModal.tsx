@@ -55,8 +55,16 @@ import { VORTEX_CURSORS, svgToDataUrl } from '../lib/cursors';
 import { getOfficialApiKeyUrl, isOfficialApiKeyUrl } from '../lib/officialLinks';
 import { MUSIC_PLATFORM_LABELS } from '../lib/musicCommands';
 import { speakText } from '../lib/speech';
+import {
+  DEFAULT_SPHERE_COLOR,
+  normalizeHexColor,
+  saveSphereColorLocally,
+  SPHERE_COLOR_PRESETS,
+} from '../lib/sphereColors';
+import { saveContinuousListeningLocally } from '../lib/wakeWord';
 import { getTranslations, LANGUAGE_OPTIONS, type AppLanguage } from '../lib/i18n';
 import { AdminPanel } from './AdminPanel';
+import { VortexCallSphere, type SphereBehaviorMode } from './VortexCallSphere';
 
 export type SettingsTabId =
   | 'free'
@@ -162,9 +170,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     Partial<Record<ApiKeyProviderId, { kind: 'ok' | 'error'; text: string }>>
   >({});
   const [testingVoice, setTestingVoice] = useState(false);
+  const [draftSphereColor, setDraftSphereColor] = useState<string>(() =>
+    normalizeHexColor(profile.sphereColor, DEFAULT_SPHERE_COLOR)
+  );
+  const [sphereHexInput, setSphereHexInput] = useState<string>(() =>
+    normalizeHexColor(profile.sphereColor, DEFAULT_SPHERE_COLOR)
+  );
+  const [spherePreviewMode, setSpherePreviewMode] = useState<SphereBehaviorMode>('idle');
+  const [savingSphereColor, setSavingSphereColor] = useState(false);
+  const [sphereColorSavedMsg, setSphereColorSavedMsg] = useState('');
   const [readyToPasteProvider, setReadyToPasteProvider] = useState<ApiKeyProviderId | null>(null);
   const keyInputRefs = useRef<Partial<Record<ApiKeyProviderId, HTMLInputElement | null>>>({});
   const pendingReturnProviderRef = useRef<ApiKeyProviderId | null>(null);
+
+  useEffect(() => {
+    const clean = normalizeHexColor(profile.sphereColor, DEFAULT_SPHERE_COLOR);
+    setDraftSphereColor(clean);
+    setSphereHexInput(clean);
+  }, [profile.sphereColor]);
 
   useEffect(() => {
     if (!open) return;
@@ -882,6 +905,187 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {tab === 'voice' && (
               <div className="space-y-4">
+                {/* Living 3D Sphere Appearance & Custom Color Picker */}
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+                    <div className="flex shrink-0 flex-col items-center justify-center rounded-xl border border-[#23262E] bg-[#0B0C0F] p-3">
+                      <VortexCallSphere
+                        variant="full"
+                        size={156}
+                        color={draftSphereColor}
+                        mode={spherePreviewMode}
+                        energy={spherePreviewMode === 'speaking' ? 0.72 : spherePreviewMode === 'listening' ? 0.36 : 0.14}
+                        isAiSpeaking={spherePreviewMode === 'speaking'}
+                        isUserSpeaking={spherePreviewMode === 'listening'}
+                        isThinking={spherePreviewMode === 'thinking'}
+                        ariaLabel="Prévia ao vivo da esfera Vortex"
+                      />
+                      <div className="mt-2 flex flex-wrap justify-center gap-1">
+                        {(
+                          [
+                            { id: 'idle', label: 'Parada' },
+                            { id: 'listening', label: 'Ouvindo' },
+                            { id: 'thinking', label: 'Pensando' },
+                            { id: 'speaking', label: 'Falando' },
+                          ] as Array<{ id: SphereBehaviorMode; label: string }>
+                        ).map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setSpherePreviewMode(st.id)}
+                            className={`rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                              spherePreviewMode === st.id
+                                ? 'bg-[#252832] text-white'
+                                : 'text-[#848D9A] hover:text-white'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-3">
+                      <div>
+                        <h4 className="font-display text-sm font-semibold text-white">
+                          Cor da Esfera 3D (Ligação & Painel Flutuante)
+                        </h4>
+                        <p className="mt-1 text-xs text-[#8E96A4]">
+                          Escolha qualquer cor abaixo ou personalize no seletor. A prévia mostra a
+                          esfera respirando parada, inclinando ao ouvir, girando em ondas ao pensar
+                          e pulsando ao falar.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {SPHERE_COLOR_PRESETS.map((preset) => {
+                          const active = draftSphereColor === preset.hex;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              title={preset.label}
+                              onClick={() => {
+                                setDraftSphereColor(preset.hex);
+                                setSphereHexInput(preset.hex);
+                                setSphereColorSavedMsg('');
+                              }}
+                              className={`h-7 w-7 rounded-full border-2 transition-transform hover:scale-105 ${
+                                active ? 'border-white scale-110' : 'border-[#2E323D]'
+                              }`}
+                              style={{ backgroundColor: preset.hex }}
+                            />
+                          );
+                        })}
+
+                        <label
+                          className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#30343E] bg-[#0F1012] px-2.5 py-1.5 text-xs text-[#DCE0E8] hover:border-[#495060]"
+                          title="Escolher qualquer cor personalizada"
+                        >
+                          <input
+                            type="color"
+                            value={draftSphereColor}
+                            onChange={(e) => {
+                              const next = normalizeHexColor(e.target.value, draftSphereColor);
+                              setDraftSphereColor(next);
+                              setSphereHexInput(next);
+                              setSphereColorSavedMsg('');
+                            }}
+                            className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
+                          />
+                          <span>Qualquer cor</span>
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={sphereHexInput}
+                          maxLength={7}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSphereHexInput(val);
+                            if (/^#?[0-9a-fA-F]{6}$/.test(val.trim())) {
+                              setDraftSphereColor(normalizeHexColor(val, draftSphereColor));
+                            }
+                            setSphereColorSavedMsg('');
+                          }}
+                          placeholder="#E53935"
+                          className="w-28 rounded-lg border border-[#2A2D35] bg-[#0F1012] px-3 py-1.5 font-mono text-xs text-[#F2F3F5] focus:border-[#4A505E]"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingSphereColor}
+                          onClick={async () => {
+                            const finalHex = normalizeHexColor(draftSphereColor, DEFAULT_SPHERE_COLOR);
+                            setSavingSphereColor(true);
+                            setSphereColorSavedMsg('');
+                            saveSphereColorLocally(finalHex);
+                            try {
+                              await onUpdateProfile({ sphereColor: finalHex });
+                              setSphereColorSavedMsg('Cor salva com sucesso!');
+                            } finally {
+                              setSavingSphereColor(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#DC2626] disabled:opacity-60"
+                        >
+                          {savingSphereColor ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                          <span>Salvar cor</span>
+                        </button>
+                        {sphereColorSavedMsg && (
+                          <span className="text-xs font-medium text-[#86EFAC]">
+                            {sphereColorSavedMsg}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Continuous Wake-Word Listening (OFF by default) & Global Shortcut */}
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <Mic className="h-4 w-4 text-[#E53935]" />
+                        <h4 className="font-display text-sm font-semibold text-white">
+                          Escuta contínua ("Vortex") · Segundo plano
+                        </h4>
+                      </div>
+                      <p className="mt-1 text-xs text-[#8E96A4]">
+                        Desligada por padrão. Quando ativada, o microfone fica em escuta leve em
+                        segundo plano (com indicador de microfone ligado no painel) e responde assim
+                        que você disser <strong className="text-white">"Vortex"</strong>, mesmo com a
+                        janela na bandeja ou jogando. Você também pode usar{' '}
+                        <code className="rounded bg-[#1E2027] px-1.5 py-0.5 font-mono text-[11px] text-[#E4E7EC]">
+                          Ctrl+Alt+V
+                        </code>{' '}
+                        a qualquer momento.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !Boolean(profile.continuousListening);
+                        saveContinuousListeningLocally(next);
+                        void onUpdateProfile({ continuousListening: next });
+                      }}
+                      className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        profile.continuousListening
+                          ? 'bg-[#16A34A] text-white hover:bg-[#15803D]'
+                          : 'border border-[#323640] bg-[#1E2026] text-[#D0D5DD] hover:bg-[#272A32]'
+                      }`}
+                    >
+                      {profile.continuousListening ? 'Ativada' : 'Desativada'}
+                    </button>
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap gap-1 rounded-lg bg-[#0F1012] p-1">
                   {VOICE_PROVIDERS.map((vp) => (
                     <button
@@ -1083,7 +1287,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {t.bgTitle}
                       </h4>
                       <p className="mt-1 text-xs text-[#8E96A4]">
-                        {t.bgDesc}
+                        {t.bgDesc} · Falar/parar rápido:{' '}
+                        <code className="rounded bg-[#1E2027] px-1 py-0.5 font-mono text-[11px] text-[#E4E7EC]">
+                          Ctrl+Alt+V
+                        </code>
                       </p>
                     </div>
                     <button

@@ -28,6 +28,7 @@ interface VoiceCallModalProps {
   voiceProvider: VoiceProviderId;
   voiceName: string;
   modelName: string;
+  sphereColor?: string;
   isAiSpeaking: boolean;
   aiAudioLevel: number;
   isThinking: boolean;
@@ -68,6 +69,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
   voiceProvider,
   voiceName,
   modelName,
+  sphereColor,
   isAiSpeaking,
   aiAudioLevel,
   isThinking,
@@ -1295,6 +1297,7 @@ export const VoiceCallModal: React.FC<VoiceCallModalProps> = ({
       <div className="flex flex-1 flex-col items-center justify-center px-4 w-full max-w-2xl">
         <VortexCallSphere
           energy={activeEnergy}
+          color={sphereColor}
           isAiSpeaking={effectiveIsSpeaking && !aiMuted}
           isUserSpeaking={isUserSpeaking}
           isThinking={effectiveIsThinking}

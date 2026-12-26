@@ -120,6 +120,7 @@ function pickSupportedAudioMimeType(): string {
 export async function startAudioRecording(options?: {
   onError?: (msg: string) => void;
   onAudioLevel?: (level: number) => void;
+  onTrackEnded?: (reason: string) => void;
 }): Promise<RecordedAudioSession | null> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     options?.onError?.('Microfone indisponível neste dispositivo.');
@@ -190,7 +191,33 @@ export async function startAudioRecording(options?: {
     }
   }
 
+  const audioTrack = stream.getAudioTracks()[0] || null;
+  const handleTrackDrop = () => {
+    if (stopped || cancelled) return;
+    stopped = true;
+    stopTracks();
+    options?.onTrackEnded?.('Microfone desconectado.');
+  };
+  const handleDeviceChange = () => {
+    if (stopped || cancelled) return;
+    if (!audioTrack || audioTrack.readyState === 'ended') {
+      handleTrackDrop();
+    }
+  };
+  if (audioTrack) {
+    audioTrack.addEventListener('ended', handleTrackDrop);
+  }
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+  }
+
   const stopTracks = () => {
+    if (audioTrack) {
+      audioTrack.removeEventListener('ended', handleTrackDrop);
+    }
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
+      navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    }
     if (levelTimer !== null) {
       window.clearInterval(levelTimer);
       levelTimer = null;
@@ -656,13 +683,26 @@ export async function speakText(options: {
                   src.connect(analyser);
                   analyser.connect(ctx.destination);
                   const buffer = new Uint8Array(analyser.frequencyBinCount);
+                  let prevSyllable = 0;
                   const tick = () => {
                     if (activeAudioEl !== audio || myToken !== speechToken) return;
                     analyser.getByteFrequencyData(buffer);
+                    // Focus on vocal speech band (~250Hz - 3.6kHz) for crisp syllable pulses
+                    const startBin = Math.min(buffer.length - 1, 2);
+                    const endBin = Math.min(buffer.length, Math.max(startBin + 4, Math.floor(buffer.length * 0.42)));
                     let sum = 0;
-                    for (let i = 0; i < buffer.length; i++) sum += buffer[i];
-                    const avg = sum / buffer.length / 150;
-                    onAudioLevel(Math.min(1, avg));
+                    let peak = 0;
+                    for (let i = startBin; i < endBin; i++) {
+                      const val = buffer[i];
+                      sum += val;
+                      if (val > peak) peak = val;
+                    }
+                    const bandAvg = sum / Math.max(1, endBin - startBin) / 145;
+                    const bandPeak = peak / 235;
+                    const rawSyllable = Math.min(1, bandAvg * 0.62 + bandPeak * 0.48);
+                    const envRate = rawSyllable > prevSyllable ? 0.58 : 0.24;
+                    prevSyllable += (rawSyllable - prevSyllable) * envRate;
+                    onAudioLevel(Math.min(1, prevSyllable));
                     levelRafId = requestAnimationFrame(tick);
                   };
                   levelRafId = requestAnimationFrame(tick);

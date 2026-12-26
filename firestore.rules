@@ -58,7 +58,8 @@ service cloud.firestore {
           'ownerId', 'email', 'displayName', 'activeProvider', 'activeModel',
           'activeModelHasVision', 'voiceProvider', 'voiceId', 'voiceName',
           'floatingPanelEnabled', 'floatingPanelX', 'floatingPanelY',
-          'runInBackground', 'cursorId', 'cursorOnWindows', 'createdAt', 'updatedAt'
+          'runInBackground', 'cursorId', 'cursorOnWindows',
+          'sphereColor', 'continuousListening', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == userId
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
@@ -75,6 +76,8 @@ service cloud.firestore {
         && data.runInBackground is bool
         && (!('cursorId' in data) || (data.cursorId is string && data.cursorId.size() >= 1 && data.cursorId.size() <= 40))
         && (!('cursorOnWindows' in data) || data.cursorOnWindows is bool)
+        && (!('sphereColor' in data) || (data.sphereColor is string && data.sphereColor.size() == 7 && data.sphereColor.matches('^#[0-9a-fA-F]{6}$')))
+        && (!('continuousListening' in data) || data.continuousListening is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -192,7 +195,7 @@ service cloud.firestore {
           'displayName', 'activeProvider', 'activeModel', 'activeModelHasVision',
           'voiceProvider', 'voiceId', 'voiceName', 'floatingPanelEnabled',
           'floatingPanelX', 'floatingPanelY', 'runInBackground',
-          'cursorId', 'cursorOnWindows', 'updatedAt'
+          'cursorId', 'cursorOnWindows', 'sphereColor', 'continuousListening', 'updatedAt'
         ]);
       allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
 

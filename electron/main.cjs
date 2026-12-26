@@ -51,7 +51,18 @@ let localServerUrl = '';
 let isQuitting = false;
 let runInBackground = true;
 let isUserAuthenticated = false;
-let floatingState = { hasVision: true, liveScreenActive: false, status: 'idle', audioLevel: 0, note: '' };
+let floatingState = {
+  hasVision: true,
+  liveScreenActive: false,
+  status: 'idle',
+  audioLevel: 0,
+  note: '',
+  sphereColor: '#E53935',
+  continuousListening: false,
+  micActive: false,
+  reconnecting: false,
+  warning: '',
+};
 const extensionClients = new Set();
 const extensionClientVersions = new Map();
 const pendingExtensionRequests = new Map();
@@ -2970,13 +2981,16 @@ function createFloatingWindow() {
     return;
   }
   if (floatingWindow && !floatingWindow.isDestroyed()) {
-    floatingWindow.show();
+    if (floatingWindow.setFocusable) floatingWindow.setFocusable(false);
+    floatingWindow.showInactive();
+    floatingWindow.setAlwaysOnTop(true, 'screen-saver');
     sendFloatingStateToWindow();
     return;
   }
   floatingWindow = new BrowserWindow({
-    width: 320,
-    height: 68,
+    width: 376,
+    height: 76,
+    show: false,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -3016,27 +3030,51 @@ function createFloatingWindow() {
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 8px;
+        padding: 5px 8px;
         border-radius: 9999px;
         border: 1px solid #343844;
-        background: rgba(22, 23, 26, 0.96);
-        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+        background: rgba(18, 19, 23, 0.96);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.62);
       }
       .grip {
         -webkit-app-region: drag;
-        width: 20px;
+        width: 18px;
         height: 36px;
         display: flex;
         align-items: center;
         justify-content: center;
         color: #7E8794;
         cursor: grab;
+        flex-shrink: 0;
       }
       .grip:active { cursor: grabbing; }
+      .sphere-btn {
+        -webkit-app-region: no-drag;
+        position: relative;
+        width: 40px;
+        height: 40px;
+        border: none;
+        border-radius: 9999px;
+        background: transparent;
+        padding: 0;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        outline: none;
+      }
+      #sphere {
+        width: 40px;
+        height: 40px;
+        display: block;
+        pointer-events: none;
+      }
       .btn {
         -webkit-app-region: no-drag;
-        width: 36px;
-        height: 36px;
+        position: relative;
+        width: 34px;
+        height: 34px;
         border-radius: 9999px;
         border: none;
         background: #22252C;
@@ -3055,6 +3093,11 @@ function createFloatingWindow() {
         color: #FFFFFF;
         box-shadow: 0 0 14px rgba(229, 57, 53, 0.55);
       }
+      .btn.continuous {
+        background: #202A24;
+        color: #86EFAC;
+        border: 1px solid rgba(74, 222, 128, 0.4);
+      }
       .btn.thinking {
         background: #2563EB;
         color: #FFFFFF;
@@ -3063,6 +3106,10 @@ function createFloatingWindow() {
         background: #0EA5E9;
         color: #FFFFFF;
         box-shadow: 0 0 14px rgba(14, 165, 233, 0.55);
+      }
+      .btn.reconnecting, .btn.error {
+        background: #78350F;
+        color: #FDE68A;
       }
       .btn.live {
         background: #16A34A;
@@ -3076,28 +3123,51 @@ function createFloatingWindow() {
         cursor: not-allowed;
       }
       .btn.locked:hover { background: #191B20; }
+      .mic-dot {
+        position: absolute;
+        top: 2px;
+        right: 2px;
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background: #22C55E;
+        border: 1.5px solid #121317;
+        display: none;
+      }
+      .mic-dot.on { display: block; }
+      .mic-dot.warn { background: #F59E0B; display: block; }
       .voice-meta {
         display: none;
-        align-items: center;
-        gap: 6px;
+        flex-direction: column;
+        justify-content: center;
         padding: 0 4px;
-        min-width: 102px;
+        min-width: 78px;
+        max-width: 132px;
       }
       .voice-meta.active { display: flex; }
-      #wave { width: 42px; height: 22px; display: block; flex-shrink: 0; }
       #statusLabel {
         font-size: 11px;
         font-weight: 600;
         color: #E4E7EC;
         white-space: nowrap;
-        max-width: 64px;
         overflow: hidden;
         text-overflow: ellipsis;
+        line-height: 1.25;
       }
+      #warningLabel {
+        font-size: 10px;
+        color: #FCD34D;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        line-height: 1.2;
+        display: none;
+      }
+      #warningLabel.show { display: block; }
       .close {
         -webkit-app-region: no-drag;
-        width: 28px;
-        height: 28px;
+        width: 26px;
+        height: 26px;
         border-radius: 9999px;
         border: none;
         background: transparent;
@@ -3116,85 +3186,248 @@ function createFloatingWindow() {
   <body>
     <div class="capsule">
       <div class="grip" title="Arraste para mover o painel flutuante">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/>
           <circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>
         </svg>
       </div>
-      <button id="mic" class="btn" title="Falar em segundo plano">
-        <svg id="micIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button id="sphereBtn" class="sphere-btn" title="Vortex (Ctrl+Alt+V para falar/parar)">
+        <canvas id="sphere" width="40" height="40"></canvas>
+      </button>
+      <button id="mic" class="btn" title="Falar em segundo plano (Ctrl+Alt+V)">
+        <svg id="micIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
           <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
           <line x1="12" x2="12" y1="19" y2="22"/>
         </svg>
+        <span id="micDot" class="mic-dot"></span>
       </button>
       <div id="voiceMeta" class="voice-meta">
-        <canvas id="wave" width="42" height="22"></canvas>
         <span id="statusLabel">Ouvindo</span>
+        <span id="warningLabel"></span>
       </div>
       <button id="cam" class="btn" title="Compartilhar tela inteira do Windows com a IA">
-        <svg id="camIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg id="camIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
           <circle cx="12" cy="13" r="3"/>
         </svg>
       </button>
       <button id="close" class="close" title="Ocultar painel flutuante">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
         </svg>
       </button>
     </div>
     <script>
+      const sphereBtn = document.getElementById('sphereBtn');
       const micBtn = document.getElementById('mic');
       const micIcon = document.getElementById('micIcon');
+      const micDot = document.getElementById('micDot');
       const camBtn = document.getElementById('cam');
       const closeBtn = document.getElementById('close');
       const voiceMeta = document.getElementById('voiceMeta');
       const statusLabel = document.getElementById('statusLabel');
-      const canvas = document.getElementById('wave');
+      const warningLabel = document.getElementById('warningLabel');
+      const canvas = document.getElementById('sphere');
       const ctx = canvas.getContext('2d');
       const CAM_SVG = '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>';
       const LOCK_SVG = '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>';
       const MIC_SVG = '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>';
       const SEND_SVG = '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>';
-      let currentState = { hasVision: true, liveScreenActive: false, status: 'idle', audioLevel: 0, note: '' };
-      let phase = 0;
 
-      function drawWave() {
-        const st = currentState.status || 'idle';
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        if (st === 'idle') return;
-        const bars = 7;
-        const gap = 3;
-        const barW = 3;
-        const startX = 2;
-        const lvl = Math.max(0.08, Math.min(1, Number(currentState.audioLevel) || 0.2));
-        const color = st === 'listening' ? '#EF4444' : st === 'thinking' ? '#60A5FA' : st === 'speaking' ? '#38BDF8' : '#F87171';
-        ctx.fillStyle = color;
-        phase += st === 'thinking' ? 0.14 : 0.22;
-        for (let i = 0; i < bars; i++) {
-          const wave = Math.abs(Math.sin(phase + i * 0.75));
-          const mult = st === 'thinking' ? 0.45 : lvl;
-          const h = Math.max(4, Math.min(20, 4 + wave * 16 * Math.max(0.28, mult)));
-          const x = startX + i * (barW + gap);
-          const y = (canvas.height - h) / 2;
-          ctx.beginPath();
-          if (ctx.roundRect) ctx.roundRect(x, y, barW, h, 2);
-          else ctx.rect(x, y, barW, h);
-          ctx.fill();
-        }
-        requestAnimationFrame(drawWave);
+      let currentState = {
+        hasVision: true,
+        liveScreenActive: false,
+        status: 'idle',
+        audioLevel: 0,
+        note: '',
+        sphereColor: '#E53935',
+        continuousListening: false,
+        micActive: false,
+        reconnecting: false,
+        warning: '',
+      };
+
+      // Precompute 84 low-CPU Fibonacci particles once
+      const MINI_PARTS = [];
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < 84; i++) {
+        const t = (i + 0.5) / 84;
+        const y = 1 - t * 2;
+        const r = Math.sqrt(Math.max(0, 1 - y * y));
+        const theta = goldenAngle * i;
+        const h = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+        const rand = h - Math.floor(h);
+        MINI_PARTS.push({
+          bx: Math.cos(theta) * r,
+          by: y,
+          bz: Math.sin(theta) * r,
+          theta,
+          phi: Math.acos(Math.max(-1, Math.min(1, y))),
+          seed: rand * Math.PI * 2,
+          size: 0.9 + (rand * 13) % 1.0,
+          layer: rand < 0.62 ? 0 : rand < 0.87 ? 1 : 2,
+        });
       }
-      let rafActive = false;
+
+      function hexToRgb(hex) {
+        const clean = /^#?([0-9a-fA-F]{6})$/.exec(String(hex || '').trim());
+        const num = parseInt(clean ? clean[1] : 'E53935', 16);
+        return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+      }
+      function mix(a, b, t) {
+        return {
+          r: Math.round(a.r + (b.r - a.r) * t),
+          g: Math.round(a.g + (b.g - a.g) * t),
+          b: Math.round(a.b + (b.b - a.b) * t),
+        };
+      }
+      function rgbaStr(c, a) {
+        return 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + Math.max(0, Math.min(1, a)).toFixed(2) + ')';
+      }
+
+      let time = 0;
+      let waveTime = 0;
+      let yaw = 0;
+      let pitch = 0.2;
+      let roll = 0;
+      let leanX = 0;
+      let leanY = 0;
+      let smoothE = 0;
+      let prevE = 0;
+      let sylPulse = 0;
+      let wL = 0, wT = 0, wS = 0;
+      let lastTs = performance.now();
+      let lastDrawTs = 0;
+
+      function drawMiniSphere(ts) {
+        if (ts - lastDrawTs < 41) { // ~24fps low-CPU cap for gaming
+          requestAnimationFrame(drawMiniSphere);
+          return;
+        }
+        const dt = Math.min(0.06, Math.max(0.008, (ts - lastTs) / 1000));
+        lastTs = ts;
+        lastDrawTs = ts;
+
+        const st = currentState.status || 'idle';
+        const base = hexToRgb(currentState.sphereColor);
+        const lum = (0.2126 * base.r + 0.7152 * base.g + 0.0722 * base.b) / 255;
+        const mainC = lum < 0.14 ? mix(base, { r: 255, g: 255, b: 255 }, 0.24) : base;
+        const deepC = mix(mainC, { r: 8, g: 8, b: 12 }, 0.56);
+        const brightC = mix(mainC, { r: 255, g: 255, b: 255 }, 0.36);
+        const hotC = mix(mainC, { r: 255, g: 255, b: 255 }, 0.78);
+
+        const blend = 1 - Math.exp(-6.5 * dt);
+        wL += ((st === 'listening' ? 1 : 0) - wL) * blend;
+        wT += ((st === 'thinking' ? 1 : 0) - wT) * blend;
+        wS += ((st === 'speaking' ? 1 : 0) - wS) * blend;
+
+        const rawE = Math.max(0, Math.min(1, Number(currentState.audioLevel) || 0));
+        const eRate = rawE > smoothE ? 24 : 9.5;
+        smoothE += (rawE - smoothE) * (1 - Math.exp(-eRate * dt));
+        const transient = Math.max(0, rawE - prevE);
+        prevE += (rawE - prevE) * (1 - Math.exp(-16 * dt));
+        sylPulse = Math.max(sylPulse * Math.exp(-10 * dt), Math.min(1, transient * 2.5 + smoothE * 0.8));
+
+        yaw += dt * (0.14 + wL * 0.14 + wT * 1.18 + wS * (0.65 + smoothE * 0.9));
+        time += dt * (1 + wT * 0.85 + wS * 1.15);
+        waveTime += dt * (1.2 + wT * 2.6);
+
+        const breath = Math.sin(time * 1.45) + 0.35 * Math.sin(time * 2.9);
+        const idleScale = 1 + (1 - Math.min(1, wL + wT + wS)) * 0.05 * breath;
+        const pBlend = 1 - Math.exp(-5.5 * dt);
+        pitch += (0.16 + wL * 0.34 + wT * 0.14 * Math.sin(time * 1.1) + wS * 0.12 * Math.sin(time * 2.4) - pitch) * pBlend;
+        roll += (wL * -0.22 + wT * 0.16 * Math.cos(time * 0.9) - roll) * pBlend;
+        leanX += (wL * -0.05 - leanX) * pBlend;
+        leanY += (wL * 0.06 - wS * sylPulse * 0.025 - leanY) * pBlend;
+
+        const w = canvas.width;
+        const h = canvas.height;
+        const cx = w * (0.5 + leanX);
+        const cy = h * (0.5 + leanY);
+        const baseR = Math.min(w, h) * 0.35 * idleScale * (1 + wS * (smoothE * 0.08 + sylPulse * 0.09) + wL * smoothE * 0.035);
+
+        ctx.clearRect(0, 0, w, h);
+        ctx.globalCompositeOperation = 'source-over';
+        const auraR = baseR * 1.4;
+        const auraG = ctx.createRadialGradient(cx, cy, baseR * 0.15, cx, cy, auraR);
+        auraG.addColorStop(0, rgbaStr(mainC, 0.25 + smoothE * 0.24));
+        auraG.addColorStop(1, rgbaStr(deepC, 0));
+        ctx.fillStyle = auraG;
+        ctx.beginPath();
+        ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalCompositeOperation = 'lighter';
+        const coreR = baseR * (0.28 + smoothE * 0.14 + wS * sylPulse * 0.16) * 1.85;
+        const coreG = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+        coreG.addColorStop(0, rgbaStr(hotC, 0.65 + wS * sylPulse * 0.2));
+        coreG.addColorStop(0.4, rgbaStr(brightC, 0.5));
+        coreG.addColorStop(1, rgbaStr(deepC, 0));
+        ctx.fillStyle = coreG;
+        ctx.beginPath();
+        ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+        ctx.fill();
+
+        const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+        const cosX = Math.cos(pitch), sinX = Math.sin(pitch);
+        const cosZ = Math.cos(roll), sinZ = Math.sin(roll);
+        const persp = baseR * 3.1;
+        const liq = 0.04 + wL * (0.04 + smoothE * 0.08) + wT * 0.12 + wS * (0.09 + sylPulse * 0.17);
+        const twistAmp = 0.14 + wT * 0.65 + wS * (0.38 + smoothE * 0.6);
+
+        for (let i = 0; i < MINI_PARTS.length; i++) {
+          const p = MINI_PARTS[i];
+          const disp = (
+            Math.sin(p.phi * 2.2 + time * 1.45 + p.seed) * 0.35 +
+            wT * Math.sin(p.phi * 5.0 - waveTime * 3.4 + p.theta * 2.0) * 0.95 +
+            wS * (Math.sin(p.phi * 6.5 - time * 4.2 + p.seed) * 0.45 + sylPulse * 0.85) +
+            wL * Math.cos(p.theta * 3.0 + time * 2.1 + p.phi) * (0.35 + smoothE * 0.6)
+          ) * liq;
+          const lr = p.layer === 2 ? 0.46 : p.layer === 1 ? 0.78 : 1.0;
+          const r = baseR * (lr + disp);
+          const tw = p.by * twistAmp * Math.sin(time * 0.75 + p.layer);
+          const cT = Math.cos(tw), sT = Math.sin(tw);
+          const tx = p.bx * cT - p.bz * sT;
+          const tz = p.bx * sT + p.bz * cT;
+          const x1 = tx * cosY - tz * sinY;
+          const z1 = tx * sinY + tz * cosY;
+          const y2 = p.by * cosX - z1 * sinX;
+          const z2 = p.by * sinX + z1 * cosX;
+          const x3 = x1 * cosZ - y2 * sinZ;
+          const y3 = x1 * sinZ + y2 * cosZ;
+          const sc = persp / (persp - z2 * r);
+          const sx = cx + x3 * r * sc;
+          const sy = cy + y3 * r * sc;
+          const dn = Math.max(0, Math.min(1, (z2 + 1) * 0.5));
+          const al = (0.22 + dn * 0.72) * (0.75 + smoothE * 0.3 + wS * sylPulse * 0.2);
+          const ds = p.size * (0.7 + dn * 0.9) * (1 + smoothE * 0.2 + wS * sylPulse * 0.16);
+          ctx.fillStyle = p.layer === 2 && dn > 0.45 ? rgbaStr(hotC, al) : dn > 0.7 ? rgbaStr(brightC, al) : dn > 0.36 ? rgbaStr(mainC, al) : rgbaStr(deepC, al * 0.85);
+          ctx.fillRect(sx - ds * 0.5, sy - ds * 0.5, ds, ds);
+        }
+
+        ctx.globalCompositeOperation = 'source-over';
+        requestAnimationFrame(drawMiniSphere);
+      }
+      requestAnimationFrame(drawMiniSphere);
 
       function applyState(st) {
-        const prevStatus = currentState.status;
         currentState = { ...currentState, ...(st || {}) };
         const status = currentState.status || 'idle';
-        micBtn.classList.remove('listening', 'thinking', 'speaking');
+        const hasWarning = Boolean(currentState.warning || currentState.reconnecting);
+        const micOn = Boolean(currentState.micActive || status === 'listening' || currentState.continuousListening);
+
+        micBtn.classList.remove('listening', 'thinking', 'speaking', 'continuous', 'reconnecting', 'error');
+        micDot.className = 'mic-dot';
+        if (currentState.reconnecting) {
+          micDot.classList.add('warn');
+        } else if (micOn) {
+          micDot.classList.add('on');
+        }
+
         if (status === 'listening') {
           micBtn.classList.add('listening');
-          micBtn.title = 'Clique para encerrar e enviar';
+          micBtn.title = 'Clique ou Ctrl+Alt+V para encerrar e enviar';
           micIcon.innerHTML = SEND_SVG;
           statusLabel.textContent = currentState.note || 'Ouvindo';
           voiceMeta.classList.add('active');
@@ -3213,24 +3446,45 @@ function createFloatingWindow() {
           statusLabel.textContent = currentState.note || 'Falando';
           voiceMeta.classList.add('active');
           closeBtn.title = 'Cancelar fala';
+        } else if (status === 'reconnecting' || currentState.reconnecting) {
+          micBtn.classList.add('reconnecting');
+          micBtn.title = currentState.warning || 'Reconectando...';
+          micIcon.innerHTML = MIC_SVG;
+          statusLabel.textContent = currentState.note || 'Reconectando...';
+          voiceMeta.classList.add('active');
+          closeBtn.title = 'Cancelar';
         } else if (status === 'error') {
-          micBtn.title = currentState.note || 'Erro de voz';
+          micBtn.classList.add('error');
+          micBtn.title = currentState.warning || currentState.note || 'Aviso de voz';
           micIcon.innerHTML = MIC_SVG;
           statusLabel.textContent = currentState.note || 'Erro';
           voiceMeta.classList.add('active');
           closeBtn.title = 'Fechar aviso';
-        } else {
-          micBtn.title = 'Falar em segundo plano';
+        } else if (currentState.continuousListening) {
+          micBtn.classList.add('continuous');
+          micBtn.title = 'Escuta contínua ativa ("Vortex") · Clique ou Ctrl+Alt+V para falar agora';
           micIcon.innerHTML = MIC_SVG;
-          voiceMeta.classList.remove('active');
+          statusLabel.textContent = hasWarning ? 'Aviso' : 'Escuta: "Vortex"';
+          voiceMeta.classList.add('active');
+          closeBtn.title = 'Ocultar painel flutuante';
+        } else {
+          micBtn.title = 'Falar em segundo plano (Ctrl+Alt+V)';
+          micIcon.innerHTML = MIC_SVG;
+          if (hasWarning) {
+            statusLabel.textContent = 'Aviso';
+            voiceMeta.classList.add('active');
+          } else {
+            voiceMeta.classList.remove('active');
+          }
           closeBtn.title = 'Ocultar painel flutuante';
         }
-        if (status !== 'idle' && (!rafActive || prevStatus === 'idle')) {
-          rafActive = true;
-          requestAnimationFrame(drawWave);
-        } else if (status === 'idle') {
-          rafActive = false;
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (currentState.warning) {
+          warningLabel.textContent = currentState.warning;
+          warningLabel.classList.add('show');
+        } else {
+          warningLabel.textContent = '';
+          warningLabel.classList.remove('show');
         }
 
         const icon = document.getElementById('camIcon');
@@ -3252,6 +3506,9 @@ function createFloatingWindow() {
         }
       }
 
+      sphereBtn.addEventListener('click', () => {
+        window.vortexDesktop.triggerQuickAction('mic');
+      });
       micBtn.addEventListener('click', () => {
         window.vortexDesktop.triggerQuickAction('mic');
       });
@@ -3276,7 +3533,20 @@ function createFloatingWindow() {
 
   floatingWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   floatingWindow.webContents.on('did-finish-load', () => sendFloatingStateToWindow());
+  floatingWindow.once('ready-to-show', () => {
+    if (floatingWindow && !floatingWindow.isDestroyed() && isUserAuthenticated) {
+      if (floatingWindow.setFocusable) floatingWindow.setFocusable(false);
+      floatingWindow.showInactive();
+      floatingWindow.setAlwaysOnTop(true, 'screen-saver');
+      if (floatingWindow.setVisibleOnAllWorkspaces) {
+        floatingWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      }
+    }
+  });
   floatingWindow.setAlwaysOnTop(true, 'screen-saver');
+  if (floatingWindow.setVisibleOnAllWorkspaces) {
+    floatingWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  }
 }
 
 function rebuildTrayMenu() {
@@ -3294,10 +3564,20 @@ function rebuildTrayMenu() {
   ];
 
   if (isUserAuthenticated) {
-    template.push({
-      label: 'Mostrar painel flutuante',
-      click: () => createFloatingWindow(),
-    });
+    template.push(
+      {
+        label: 'Mostrar painel flutuante',
+        click: () => createFloatingWindow(),
+      },
+      {
+        label: 'Falar / Parar agora (Ctrl+Alt+V)',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('vortex:quick-action', 'mic');
+          }
+        },
+      }
+    );
   } else {
     template.push({
       label: 'Painel flutuante (faça login primeiro)',
@@ -5722,7 +6002,15 @@ ipcMain.on('vortex:floating-state', (_evt, nextState) => {
     liveScreenActive: Boolean(nextState?.liveScreenActive),
     status: typeof nextState?.status === 'string' ? nextState.status : floatingState.status || 'idle',
     audioLevel: typeof nextState?.audioLevel === 'number' ? nextState.audioLevel : floatingState.audioLevel || 0,
-    note: typeof nextState?.note === 'string' ? nextState.note.slice(0, 32) : '',
+    note: typeof nextState?.note === 'string' ? nextState.note.slice(0, 36) : '',
+    sphereColor:
+      typeof nextState?.sphereColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(nextState.sphereColor)
+        ? nextState.sphereColor
+        : floatingState.sphereColor || '#E53935',
+    continuousListening: Boolean(nextState?.continuousListening),
+    micActive: Boolean(nextState?.micActive),
+    reconnecting: Boolean(nextState?.reconnecting),
+    warning: typeof nextState?.warning === 'string' ? nextState.warning.slice(0, 64) : '',
   };
   sendFloatingStateToWindow();
 });
@@ -7481,6 +7769,16 @@ ipcMain.handle('vortex:dev-server-status', async (evt) => {
 
 ipcMain.on('vortex:quick-action', (_evt, action) => {
   if (!isUserAuthenticated) {
+    if (action === 'mic' || action === 'mic_cancel' || action === 'screenshot') {
+      floatingState = {
+        ...floatingState,
+        status: 'error',
+        note: 'Faça login',
+        warning: 'Entre na sua conta primeiro',
+      };
+      sendFloatingStateToWindow();
+      return;
+    }
     if (mainWindow) {
       mainWindow.show();
       mainWindow.focus();
@@ -7489,16 +7787,20 @@ ipcMain.on('vortex:quick-action', (_evt, action) => {
   }
   if (action === 'close_floating') {
     if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.hide();
-    if (mainWindow) mainWindow.webContents.send('vortex:quick-action', 'close_floating');
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vortex:quick-action', 'close_floating');
+    }
     return;
   }
   if (action === 'screenshot') {
     // Only toggle entire-screen live sharing without yanking main window over active app!
-    if (mainWindow) mainWindow.webContents.send('vortex:quick-action', 'screenshot');
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vortex:quick-action', 'screenshot');
+    }
     return;
   }
   if (action === 'mic' || action === 'mic_cancel') {
-    // Background voice assistant: NEVER show or focus the main window and NEVER enter call mode!
+    // Background voice assistant: NEVER show, focus, or restore mainWindow and NEVER open call mode!
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('vortex:quick-action', action);
     }
@@ -7510,6 +7812,12 @@ ipcMain.on('vortex:quick-action', (_evt, action) => {
     mainWindow.webContents.send('vortex:quick-action', action);
   }
 });
+
+// Keep background voice, timers, and TTS playback alive even when closed to tray or occluded by fullscreen games
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -7559,6 +7867,23 @@ app.whenReady().then(async () => {
         mainWindow.show();
         mainWindow.focus();
       }
+    }
+  });
+
+  // Global background voice push/toggle shortcut: works in tray/games without stealing focus
+  globalShortcut.register('CommandOrControl+Alt+V', () => {
+    if (!isUserAuthenticated) {
+      floatingState = {
+        ...floatingState,
+        status: 'error',
+        note: 'Faça login',
+        warning: 'Entre na conta no Vortex Code',
+      };
+      sendFloatingStateToWindow();
+      return;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vortex:quick-action', 'mic');
     }
   });
 });

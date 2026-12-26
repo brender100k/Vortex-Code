@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Camera, GripVertical, Loader2, Lock, Mic, Send, X } from 'lucide-react';
 import {
   createSpeechRecognizer,
@@ -7,8 +7,10 @@ import {
   transcribeAudioBlob,
   type RecordedAudioSession,
 } from '../lib/speech';
+import { DEFAULT_SPHERE_COLOR } from '../lib/sphereColors';
 import { getSpeechLocale, getTranslations, type AppLanguage } from '../lib/i18n';
 import type { FloatingVoiceStatus } from '../types/vortex';
+import { VortexCallSphere, type SphereBehaviorMode } from './VortexCallSphere';
 
 interface FloatingPanelProps {
   visible: boolean;
@@ -20,6 +22,11 @@ interface FloatingPanelProps {
   voiceStatus?: FloatingVoiceStatus;
   audioLevel?: number;
   statusNote?: string;
+  sphereColor?: string;
+  continuousListening?: boolean;
+  micActive?: boolean;
+  reconnecting?: boolean;
+  warningText?: string;
   groqApiKey?: string;
   geminiApiKey?: string;
   hasGeminiKey?: boolean;
@@ -41,6 +48,11 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
   voiceStatus = 'idle',
   audioLevel = 0,
   statusNote = '',
+  sphereColor = DEFAULT_SPHERE_COLOR,
+  continuousListening = false,
+  micActive = false,
+  reconnecting = false,
+  warningText = '',
   groqApiKey,
   geminiApiKey,
   hasGeminiKey,
@@ -64,7 +76,6 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
   const mediaSessionRef = useRef<RecordedAudioSession | null>(null);
   const textRef = useRef('');
   const silenceRef = useRef<number | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const effectiveStatus: FloatingVoiceStatus = listening
     ? 'listening'
@@ -72,54 +83,20 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
       ? 'thinking'
       : voiceStatus;
   const effectiveLevel = listening ? localLevel : audioLevel;
-
-  useEffect(() => {
-    if (!visible || effectiveStatus === 'idle') return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    let rafId = 0;
-    let phase = 0;
-    const draw = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const bars = 7;
-      const gap = 3;
-      const barW = 3;
-      const startX = 2;
-      const lvl = Math.max(0.12, Math.min(1, effectiveLevel || 0.28));
-      const color =
-        effectiveStatus === 'listening'
-          ? '#EF4444'
-          : effectiveStatus === 'thinking'
-            ? '#60A5FA'
-            : effectiveStatus === 'speaking'
-              ? '#38BDF8'
-              : '#F87171';
-      ctx.fillStyle = color;
-      phase += effectiveStatus === 'thinking' ? 0.14 : 0.22;
-      for (let i = 0; i < bars; i++) {
-        const wave = Math.abs(Math.sin(phase + i * 0.72));
-        const mult = effectiveStatus === 'thinking' ? 0.45 : lvl;
-        const h = Math.max(4, Math.min(20, 4 + wave * 16 * Math.max(0.28, mult)));
-        const x = startX + i * (barW + gap);
-        const y = (canvas.height - h) / 2;
-        ctx.beginPath();
-        if (typeof ctx.roundRect === 'function') {
-          ctx.roundRect(x, y, barW, h, 2);
-        } else {
-          ctx.rect(x, y, barW, h);
-        }
-        ctx.fill();
-      }
-      rafId = window.requestAnimationFrame(draw);
-    };
-    rafId = window.requestAnimationFrame(draw);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [visible, effectiveStatus, effectiveLevel]);
+  const isMicOn = Boolean(micActive || listening || effectiveStatus === 'listening' || continuousListening);
 
   if (!visible) return null;
+
+  const sphereMode: SphereBehaviorMode =
+    effectiveStatus === 'listening'
+      ? 'listening'
+      : effectiveStatus === 'thinking'
+        ? 'thinking'
+        : effectiveStatus === 'speaking'
+          ? 'speaking'
+          : effectiveStatus === 'error'
+            ? 'error'
+            : 'idle';
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     dragRef.current = {
@@ -135,8 +112,8 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
     if (!dragRef.current) return;
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
-    const nextX = Math.max(8, Math.min(window.innerWidth - 310, dragRef.current.origX + dx));
-    const nextY = Math.max(8, Math.min(window.innerHeight - 68, dragRef.current.origY + dy));
+    const nextX = Math.max(8, Math.min(window.innerWidth - 330, dragRef.current.origX + dx));
+    const nextY = Math.max(8, Math.min(window.innerHeight - 76, dragRef.current.origY + dy));
     setPos({ x: nextX, y: nextY });
   };
 
@@ -247,6 +224,12 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         const session = await startAudioRecording({
           onAudioLevel: (lvl) => setLocalLevel(lvl),
           onError: (msg) => showTempNote(msg, 4200),
+          onTrackEnded: () => {
+            mediaSessionRef.current = null;
+            setListening(false);
+            setLocalLevel(0);
+            showTempNote('Microfone desconectado', 3600);
+          },
         });
         if (!session) return;
         mediaSessionRef.current = session;
@@ -296,16 +279,23 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         ? statusNote || t.fpThinking
         : effectiveStatus === 'speaking'
           ? statusNote || t.fpSpeaking
-          : effectiveStatus === 'error'
-            ? statusNote || 'Erro'
-            : '';
+          : effectiveStatus === 'reconnecting' || reconnecting
+            ? statusNote || 'Reconectando...'
+            : effectiveStatus === 'error'
+              ? statusNote || 'Erro'
+              : continuousListening
+                ? 'Escuta: "Vortex"'
+                : '';
+
+  const showMeta =
+    effectiveStatus !== 'idle' || continuousListening || reconnecting || Boolean(warningText);
 
   return (
     <div
       className="fixed z-40 flex flex-col items-center gap-1.5"
       style={{ transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`, left: 0, top: 0 }}
     >
-      <div className="flex items-center gap-1.5 rounded-full border border-[#343844] bg-[#16171A]/95 px-2 py-1.5 shadow-2xl backdrop-blur-md">
+      <div className="flex items-center gap-1.5 rounded-full border border-[#343844] bg-[#121317]/95 px-2 py-1.5 shadow-2xl backdrop-blur-md">
         <div
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -317,6 +307,19 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           <GripVertical className="h-4 w-4" />
         </div>
 
+        <VortexCallSphere
+          variant="mini"
+          size={36}
+          color={sphereColor}
+          mode={sphereMode}
+          energy={effectiveLevel}
+          isAiSpeaking={effectiveStatus === 'speaking'}
+          isUserSpeaking={effectiveStatus === 'listening'}
+          isThinking={effectiveStatus === 'thinking'}
+          ariaLabel="Esfera flutuante Vortex (Ctrl+Alt+V)"
+          onClick={toggleMic}
+        />
+
         <button
           type="button"
           onClick={toggleMic}
@@ -326,16 +329,22 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
               ? t.fpThinking
               : effectiveStatus === 'listening'
                 ? t.recSend
-                : t.micTooltip
+                : continuousListening
+                  ? 'Escuta contínua ("Vortex") · Ctrl+Alt+V'
+                  : `${t.micTooltip} (Ctrl+Alt+V)`
           }
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-70 ${
+          className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-70 ${
             effectiveStatus === 'listening'
               ? 'bg-[#E53935] text-white shadow-[0_0_14px_rgba(229,57,53,0.55)]'
               : effectiveStatus === 'thinking'
                 ? 'bg-[#2563EB] text-white'
                 : effectiveStatus === 'speaking'
                   ? 'bg-[#0EA5E9] text-white shadow-[0_0_14px_rgba(14,165,233,0.55)]'
-                  : 'bg-[#22252C] text-[#E4E7EC] hover:bg-[#2C3039]'
+                  : reconnecting || effectiveStatus === 'reconnecting' || effectiveStatus === 'error'
+                    ? 'bg-[#78350F] text-[#FDE68A]'
+                    : continuousListening
+                      ? 'border border-[#4ADE80]/40 bg-[#1B2720] text-[#86EFAC]'
+                      : 'bg-[#22252C] text-[#E4E7EC] hover:bg-[#2C3039]'
           }`}
         >
           {effectiveStatus === 'thinking' ? (
@@ -345,14 +354,26 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           ) : (
             <Mic className="h-4 w-4" />
           )}
+          {(isMicOn || reconnecting) && (
+            <span
+              className={`absolute right-0.5 top-0.5 h-2 w-2 rounded-full border border-[#121317] ${
+                reconnecting ? 'bg-[#F59E0B]' : 'bg-[#22C55E]'
+              }`}
+              title={reconnecting ? 'Reconectando microfone...' : 'Microfone ligado'}
+            />
+          )}
         </button>
 
-        {effectiveStatus !== 'idle' && (
-          <div className="flex min-w-[100px] items-center gap-1.5 px-1">
-            <canvas ref={canvasRef} width={42} height={22} className="block shrink-0" />
-            <span className="max-w-[68px] truncate text-[11px] font-semibold text-[#E4E7EC]">
-              {statusLabel}
+        {showMeta && (
+          <div className="flex min-w-[76px] max-w-[132px] flex-col justify-center px-1">
+            <span className="truncate text-[11px] font-semibold leading-tight text-[#E4E7EC]">
+              {statusLabel || 'Aviso'}
             </span>
+            {warningText ? (
+              <span className="truncate text-[10px] leading-tight text-[#FCD34D]">
+                {warningText}
+              </span>
+            ) : null}
           </div>
         )}
 

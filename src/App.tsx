@@ -181,6 +181,17 @@ import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { VoiceCallModal } from './components/VoiceCallModal';
 import { TERMS_STORAGE_KEY, WelcomeTermsScreen } from './components/WelcomeTermsScreen';
+import {
+  DEFAULT_SPHERE_COLOR,
+  loadSavedSphereColor,
+  normalizeHexColor,
+  saveSphereColorLocally,
+} from './lib/sphereColors';
+import {
+  saveContinuousListeningLocally,
+  startContinuousWakeListener,
+  type ContinuousWakeSession,
+} from './lib/wakeWord';
 
 const DEFAULT_PROFILE: UserProfile = {
   ownerId: '',
@@ -198,6 +209,8 @@ const DEFAULT_PROFILE: UserProfile = {
   runInBackground: true,
   cursorId: 'default',
   cursorOnWindows: false,
+  sphereColor: loadSavedSphereColor(),
+  continuousListening: false,
 };
 
 function VortexWorkspace() {
@@ -281,6 +294,9 @@ function VortexWorkspace() {
   const [bgVoiceStatus, setBgVoiceStatus] = useState<FloatingVoiceStatus>('idle');
   const [bgVoiceLevel, setBgVoiceLevel] = useState(0);
   const [bgVoiceNote, setBgVoiceNote] = useState('');
+  const [bgVoiceWarning, setBgVoiceWarning] = useState('');
+  const [bgVoiceReconnecting, setBgVoiceReconnecting] = useState(false);
+  const [bgWakeMicActive, setBgWakeMicActive] = useState(false);
   const [spotifyStatus, setSpotifyStatus] = useState<{
     configured: boolean;
     connected: boolean;
@@ -450,6 +466,11 @@ function VortexWorkspace() {
   const bgRecRef = useRef<RecordedAudioSession | null>(null);
   const bgVoiceStatusRef = useRef<FloatingVoiceStatus>('idle');
   const bgVoiceCancelledRef = useRef(false);
+  const wakeSessionRef = useRef<ContinuousWakeSession | null>(null);
+  const bgReconnectTimerRef = useRef<number | null>(null);
+  const bgReconnectAttemptsRef = useRef(0);
+  const pendingBgRetryAudioRef = useRef<{ blob: Blob; mimeType: string } | null>(null);
+  const bgSilenceTimerRef = useRef<number | null>(null);
 
   const resetDevWorkspaceUi = useCallback(() => {
     setDevProject(null);
@@ -1075,7 +1096,14 @@ function VortexWorkspace() {
         if (cancelled) return;
 
         if (profileRes.status === 'fulfilled') {
-          setProfile(profileRes.value);
+          const loadedProf = {
+            ...profileRes.value,
+            sphereColor: normalizeHexColor(profileRes.value.sphereColor, loadSavedSphereColor()),
+            continuousListening: Boolean(profileRes.value.continuousListening),
+          };
+          saveSphereColorLocally(loadedProf.sphereColor);
+          saveContinuousListeningLocally(loadedProf.continuousListening);
+          setProfile(loadedProf);
         }
         if (keysRes.status === 'fulfilled') {
           setApiKeys(keysRes.value);
@@ -1161,11 +1189,28 @@ function VortexWorkspace() {
     desktop.syncFloatingState({
       hasVision: profile.activeModelHasVision,
       liveScreenActive,
-      status: bgVoiceStatus,
+      status: bgVoiceReconnecting ? 'reconnecting' : bgVoiceStatus,
       audioLevel: bgVoiceLevel,
       note: bgVoiceNote,
+      sphereColor: normalizeHexColor(profile.sphereColor, DEFAULT_SPHERE_COLOR),
+      continuousListening: Boolean(profile.continuousListening),
+      micActive: bgVoiceStatus === 'listening' || bgWakeMicActive,
+      reconnecting: bgVoiceReconnecting,
+      warning: bgVoiceWarning,
     });
-  }, [bgVoiceLevel, bgVoiceNote, bgVoiceStatus, liveScreenActive, profile.activeModelHasVision, user]);
+  }, [
+    bgVoiceLevel,
+    bgVoiceNote,
+    bgVoiceReconnecting,
+    bgVoiceStatus,
+    bgVoiceWarning,
+    bgWakeMicActive,
+    liveScreenActive,
+    profile.activeModelHasVision,
+    profile.continuousListening,
+    profile.sphereColor,
+    user,
+  ]);
 
   useEffect(() => {
     if (!user || !activeConvId) {
@@ -3514,6 +3559,20 @@ function VortexWorkspace() {
           );
           showToast(msg, 'error');
           setCallLiveStatus('');
+          if (isBackgroundVoice) {
+            const isNetErr =
+              !navigator.onLine || /fetch|network|timeout|offline|econn/i.test(msg);
+            setBgVoiceStatus(isNetErr ? 'reconnecting' : 'error');
+            setBgVoiceReconnecting(isNetErr);
+            setBgVoiceNote(isNetErr ? 'Reconectando...' : 'Erro');
+            setBgVoiceWarning(isNetErr ? 'Conexão caiu — reconectando...' : msg.slice(0, 56));
+            window.setTimeout(() => {
+              if (bgVoiceStatusRef.current === 'error') {
+                setBgVoiceStatus('idle');
+                setBgVoiceNote('');
+              }
+            }, 3200);
+          }
         }
       } finally {
         clearResponseTimeout();
@@ -3830,6 +3889,15 @@ function VortexWorkspace() {
 
   const handleCancelBackgroundVoice = useCallback(() => {
     bgVoiceCancelledRef.current = true;
+    if (bgSilenceTimerRef.current !== null) {
+      window.clearTimeout(bgSilenceTimerRef.current);
+      bgSilenceTimerRef.current = null;
+    }
+    if (bgReconnectTimerRef.current !== null) {
+      window.clearTimeout(bgReconnectTimerRef.current);
+      bgReconnectTimerRef.current = null;
+    }
+    pendingBgRetryAudioRef.current = null;
     if (bgRecRef.current) {
       const s = bgRecRef.current;
       bgRecRef.current = null;
@@ -3840,21 +3908,15 @@ function VortexWorkspace() {
       streamAbortRef.current = null;
     }
     stopSpeaking();
+    setBgVoiceReconnecting(false);
+    setBgVoiceWarning('');
     setBgVoiceStatus('idle');
     setBgVoiceLevel(0);
     setBgVoiceNote('');
   }, []);
 
-  const handleToggleBackgroundVoice = useCallback(async () => {
-    const cur = bgVoiceStatusRef.current;
-    if (cur === 'listening' && bgRecRef.current) {
-      const session = bgRecRef.current;
-      bgRecRef.current = null;
-      bgVoiceCancelledRef.current = false;
-      setBgVoiceStatus('thinking');
-      setBgVoiceNote(t.fpThinking);
-      setBgVoiceLevel(0.32);
-      const recorded = await session.stop();
+  const submitRecordedBackgroundAudio = useCallback(
+    async (recorded: { blob: Blob; mimeType: string }) => {
       if (bgVoiceCancelledRef.current) return;
       if (!recorded || recorded.blob.size < 300) {
         setBgVoiceStatus('idle');
@@ -3862,6 +3924,20 @@ function VortexWorkspace() {
         setBgVoiceNote('');
         return;
       }
+
+      if (!navigator.onLine) {
+        pendingBgRetryAudioRef.current = recorded;
+        setBgVoiceReconnecting(true);
+        setBgVoiceStatus('reconnecting');
+        setBgVoiceNote('Reconectando...');
+        setBgVoiceWarning('Sem internet — aguardando reconexão');
+        return;
+      }
+
+      setBgVoiceStatus('thinking');
+      setBgVoiceNote(t.fpThinking);
+      setBgVoiceLevel(0.32);
+
       const tr = await transcribeAudioBlob({
         blob: recorded.blob,
         mimeType: recorded.mimeType,
@@ -3871,15 +3947,40 @@ function VortexWorkspace() {
         language: 'auto',
       });
       if (bgVoiceCancelledRef.current) return;
-      if (!tr.ok || !tr.text?.trim()) {
+
+      if (!tr.ok) {
+        const errMsg = tr.error || '';
+        const isNetErr =
+          !navigator.onLine || /fetch|network|timeout|offline|econn|http 5/i.test(errMsg);
+        if (isNetErr) {
+          pendingBgRetryAudioRef.current = recorded;
+          setBgVoiceReconnecting(true);
+          setBgVoiceStatus('reconnecting');
+          setBgVoiceNote('Reconectando...');
+          setBgVoiceWarning('Conexão caiu — reconectando...');
+          return;
+        }
         setBgVoiceStatus('error');
-        setBgVoiceNote('Sem áudio');
+        setBgVoiceNote('Erro');
+        setBgVoiceWarning(errMsg.slice(0, 56) || 'Falha ao transcrever');
         window.setTimeout(() => {
           if (bgVoiceStatusRef.current === 'error') {
             setBgVoiceStatus('idle');
             setBgVoiceNote('');
+            setBgVoiceWarning('');
           }
-        }, 2200);
+        }, 2800);
+        return;
+      }
+
+      pendingBgRetryAudioRef.current = null;
+      setBgVoiceReconnecting(false);
+      setBgVoiceWarning('');
+
+      if (!tr.text?.trim()) {
+        setBgVoiceStatus('idle');
+        setBgVoiceLevel(0);
+        setBgVoiceNote('');
         return;
       }
       if (sendingRef.current) {
@@ -3899,46 +4000,295 @@ function VortexWorkspace() {
         setBgVoiceLevel(0);
         setBgVoiceNote('');
       }
+    },
+    [apiKeys.gemini_voice?.apiKey, apiKeys.groq?.apiKey, profile.activeProvider, t.fpThinking]
+  );
+
+  const startBackgroundRecordingSession = useCallback(
+    async (options?: { autoSendOnSilence?: boolean }) => {
+      if (bgRecRef.current) return;
+      bgVoiceCancelledRef.current = false;
+      wakeSessionRef.current?.setPaused(true);
+      setBgVoiceWarning('');
+      setBgVoiceReconnecting(false);
+
+      let hadVoiceEnergy = false;
+      let lastSpeechTs = performance.now();
+
+      const session = await startAudioRecording({
+        onAudioLevel: (lvl) => {
+          if (bgVoiceCancelledRef.current) return;
+          setBgVoiceLevel(lvl);
+          if (options?.autoSendOnSilence) {
+            if (lvl > 0.14) {
+              hadVoiceEnergy = true;
+              lastSpeechTs = performance.now();
+            } else if (hadVoiceEnergy && performance.now() - lastSpeechTs > 1350 && bgRecRef.current) {
+              const active = bgRecRef.current;
+              bgRecRef.current = null;
+              void active.stop().then((rec) => {
+                if (rec) void submitRecordedBackgroundAudio(rec);
+                else {
+                  setBgVoiceStatus('idle');
+                  setBgVoiceNote('');
+                  setBgVoiceLevel(0);
+                }
+              });
+            }
+          }
+        },
+        onTrackEnded: () => {
+          if (bgVoiceCancelledRef.current) return;
+          bgRecRef.current = null;
+          setBgVoiceLevel(0);
+          setBgVoiceReconnecting(true);
+          setBgVoiceStatus('reconnecting');
+          setBgVoiceNote('Reconectando mic...');
+          setBgVoiceWarning('Mic desconectado — tentando reconectar');
+          if (bgReconnectTimerRef.current !== null) {
+            window.clearTimeout(bgReconnectTimerRef.current);
+          }
+          bgReconnectTimerRef.current = window.setTimeout(async () => {
+            bgReconnectTimerRef.current = null;
+            if (bgVoiceCancelledRef.current) return;
+            const retrySession = await startAudioRecording({
+              onAudioLevel: (l) => {
+                if (!bgVoiceCancelledRef.current) setBgVoiceLevel(l);
+              },
+              onError: () => {
+                setBgVoiceReconnecting(false);
+                setBgVoiceStatus('error');
+                setBgVoiceNote('Mic off');
+                setBgVoiceWarning('Microfone desconectado');
+                window.setTimeout(() => {
+                  if (bgVoiceStatusRef.current === 'error') {
+                    setBgVoiceStatus('idle');
+                    setBgVoiceNote('');
+                    setBgVoiceWarning('');
+                  }
+                }, 3200);
+              },
+            });
+            if (retrySession) {
+              bgRecRef.current = retrySession;
+              setBgVoiceReconnecting(false);
+              setBgVoiceStatus('listening');
+              setBgVoiceNote(t.fpListening);
+              setBgVoiceWarning('Mic reconectado');
+              window.setTimeout(() => {
+                setBgVoiceWarning((prev) => (prev === 'Mic reconectado' ? '' : prev));
+              }, 2400);
+            }
+          }, 1600);
+        },
+        onError: (msg) => {
+          setBgVoiceStatus('error');
+          setBgVoiceNote('Mic off');
+          setBgVoiceWarning(msg.slice(0, 56));
+          window.setTimeout(() => {
+            if (bgVoiceStatusRef.current === 'error') {
+              setBgVoiceStatus('idle');
+              setBgVoiceNote('');
+              setBgVoiceWarning('');
+            }
+          }, 2600);
+        },
+      });
+      if (!session || bgVoiceCancelledRef.current) {
+        if (profile.continuousListening && !voiceCallOpen && !isAiSpeaking) {
+          wakeSessionRef.current?.setPaused(false);
+        }
+        return;
+      }
+      bgRecRef.current = session;
+      setBgVoiceStatus('listening');
+      setBgVoiceNote(t.fpListening);
+      setBgVoiceLevel(0.2);
+    },
+    [isAiSpeaking, profile.continuousListening, submitRecordedBackgroundAudio, t.fpListening, voiceCallOpen]
+  );
+
+  const handleToggleBackgroundVoice = useCallback(async () => {
+    const cur = bgVoiceStatusRef.current;
+    if (cur === 'listening' && bgRecRef.current) {
+      const session = bgRecRef.current;
+      bgRecRef.current = null;
+      bgVoiceCancelledRef.current = false;
+      setBgVoiceStatus('thinking');
+      setBgVoiceNote(t.fpThinking);
+      setBgVoiceLevel(0.32);
+      const recorded = await session.stop();
+      if (bgVoiceCancelledRef.current) return;
+      if (!recorded) {
+        setBgVoiceStatus('idle');
+        setBgVoiceLevel(0);
+        setBgVoiceNote('');
+        return;
+      }
+      await submitRecordedBackgroundAudio(recorded);
       return;
     }
 
-    if (cur === 'speaking' || cur === 'thinking') {
+    if (cur === 'speaking' || cur === 'thinking' || cur === 'reconnecting') {
       handleCancelBackgroundVoice();
       return;
     }
 
     // Start background mic recording (NEVER open VoiceCallModal, NEVER focus mainWindow!)
-    bgVoiceCancelledRef.current = false;
-    const session = await startAudioRecording({
-      onAudioLevel: (lvl) => {
-        if (!bgVoiceCancelledRef.current) setBgVoiceLevel(lvl);
-      },
-      onError: () => {
-        setBgVoiceStatus('error');
-        setBgVoiceNote('Mic off');
-        window.setTimeout(() => {
-          if (bgVoiceStatusRef.current === 'error') {
-            setBgVoiceStatus('idle');
-            setBgVoiceNote('');
-          }
-        }, 2200);
-      },
-    });
-    if (!session || bgVoiceCancelledRef.current) return;
-    bgRecRef.current = session;
-    setBgVoiceStatus('listening');
-    setBgVoiceNote(t.fpListening);
-    setBgVoiceLevel(0.2);
+    await startBackgroundRecordingSession();
   }, [
-    apiKeys.gemini_voice?.apiKey,
-    apiKeys.groq?.apiKey,
     handleCancelBackgroundVoice,
-    profile.activeProvider,
-    t.fpListening,
+    startBackgroundRecordingSession,
+    submitRecordedBackgroundAudio,
     t.fpThinking,
   ]);
 
-  // Listen to native Electron floating bar actions
+  // Network reconnect watcher for background voice commands
+  useEffect(() => {
+    const handleOnline = () => {
+      if (pendingBgRetryAudioRef.current) {
+        const queued = pendingBgRetryAudioRef.current;
+        pendingBgRetryAudioRef.current = null;
+        setBgVoiceWarning('Conexão restaurada');
+        window.setTimeout(() => {
+          setBgVoiceWarning((prev) => (prev === 'Conexão restaurada' ? '' : prev));
+        }, 2500);
+        void submitRecordedBackgroundAudio(queued);
+      } else if (bgVoiceReconnecting) {
+        setBgVoiceReconnecting(false);
+        setBgVoiceStatus('idle');
+        setBgVoiceNote('');
+        setBgVoiceWarning('Conexão restaurada');
+        window.setTimeout(() => {
+          setBgVoiceWarning((prev) => (prev === 'Conexão restaurada' ? '' : prev));
+        }, 2500);
+      }
+    };
+    const handleOffline = () => {
+      if (bgVoiceStatusRef.current !== 'idle' || profile.continuousListening) {
+        setBgVoiceReconnecting(true);
+        setBgVoiceWarning('Sem conexão — reconectando...');
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [bgVoiceReconnecting, profile.continuousListening, submitRecordedBackgroundAudio]);
+
+  // Optional "Escuta contínua" ("Vortex" wake word) — OFF by default
+  useEffect(() => {
+    if (!user || !profile.continuousListening) {
+      if (wakeSessionRef.current) {
+        wakeSessionRef.current.stop();
+        wakeSessionRef.current = null;
+      }
+      setBgWakeMicActive(false);
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+
+    const bootWake = async () => {
+      if (cancelled) return;
+      const session = await startContinuousWakeListener({
+        groqApiKey: apiKeys.groq?.apiKey || '',
+        geminiApiKey: apiKeys.gemini_voice?.apiKey || '',
+        preferredProvider: profile.activeProvider === 'groq' ? 'groq' : 'gemini',
+        onStatusLevel: (lvl) => {
+          if (!cancelled && bgVoiceStatusRef.current === 'idle') {
+            setBgVoiceLevel(lvl * 0.6);
+          }
+        },
+        onWakeWord: (command) => {
+          if (cancelled || sendingRef.current) return;
+          if (command.trim()) {
+            void sendMessageCoreRef.current?.(command.trim(), { backgroundVoice: true });
+          } else {
+            void startBackgroundRecordingSession({ autoSendOnSilence: true });
+          }
+        },
+        onDrop: (kind, reason) => {
+          if (cancelled) return;
+          wakeSessionRef.current = null;
+          setBgWakeMicActive(false);
+          setBgVoiceReconnecting(true);
+          setBgVoiceWarning(reason);
+          const delay = Math.min(10000, 1800 * Math.pow(1.6, bgReconnectAttemptsRef.current));
+          bgReconnectAttemptsRef.current = Math.min(4, bgReconnectAttemptsRef.current + 1);
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(() => {
+            if (cancelled) return;
+            if (kind === 'network' && !navigator.onLine) {
+              void bootWake();
+              return;
+            }
+            void bootWake();
+          }, delay);
+        },
+      });
+
+      if (cancelled) {
+        session?.stop();
+        return;
+      }
+      if (session) {
+        wakeSessionRef.current = session;
+        bgReconnectAttemptsRef.current = 0;
+        setBgWakeMicActive(true);
+        setBgVoiceReconnecting(false);
+        setBgVoiceWarning('');
+      }
+    };
+
+    void bootWake();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (wakeSessionRef.current) {
+        wakeSessionRef.current.stop();
+        wakeSessionRef.current = null;
+      }
+      setBgWakeMicActive(false);
+    };
+  }, [
+    apiKeys.gemini_voice?.apiKey,
+    apiKeys.groq?.apiKey,
+    profile.activeProvider,
+    profile.continuousListening,
+    startBackgroundRecordingSession,
+    user,
+  ]);
+
+  // Pause passive wake-word capture automatically while AI speaks, manual recording runs, or Call Modal is open
+  useEffect(() => {
+    const shouldPause =
+      voiceCallOpen ||
+      isAiSpeaking ||
+      bgVoiceStatus === 'listening' ||
+      bgVoiceStatus === 'thinking' ||
+      bgVoiceStatus === 'speaking';
+    wakeSessionRef.current?.setPaused(shouldPause);
+  }, [bgVoiceStatus, isAiSpeaking, voiceCallOpen]);
+
+  // Web fallback global shortcut Ctrl+Alt+V (Desktop uses globalShortcut in electron/main.cjs)
+  useEffect(() => {
+    if (!user || isDesktopElectron()) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        void handleToggleBackgroundVoice();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleBackgroundVoice, user]);
+
+  // Listen to native Electron floating bar & Ctrl+Alt+V global actions
   useEffect(() => {
     const desktop = window.vortexDesktop;
     if (!desktop?.onQuickAction || !user) return;
@@ -6475,15 +6825,20 @@ function VortexWorkspace() {
       </main>
 
       <FloatingPanel
-        visible={profile.floatingPanelEnabled}
+        visible={profile.floatingPanelEnabled && !isDesktopElectron()}
         language={language}
         initialX={profile.floatingPanelX}
         initialY={profile.floatingPanelY}
         hasVision={profile.activeModelHasVision}
         liveScreenActive={liveScreenActive}
-        voiceStatus={bgVoiceStatus}
+        voiceStatus={bgVoiceReconnecting ? 'reconnecting' : bgVoiceStatus}
         audioLevel={bgVoiceLevel}
         statusNote={bgVoiceNote}
+        sphereColor={normalizeHexColor(profile.sphereColor, DEFAULT_SPHERE_COLOR)}
+        continuousListening={Boolean(profile.continuousListening)}
+        micActive={bgVoiceStatus === 'listening' || bgWakeMicActive}
+        reconnecting={bgVoiceReconnecting}
+        warningText={bgVoiceWarning}
         groqApiKey={apiKeys.groq?.apiKey || ''}
         geminiApiKey={apiKeys.gemini_voice?.apiKey || ''}
         hasGeminiKey={Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey)}
@@ -6503,6 +6858,7 @@ function VortexWorkspace() {
         voiceProvider={profile.voiceProvider}
         voiceName={profile.voiceName}
         modelName={displayedModelName}
+        sphereColor={normalizeHexColor(profile.sphereColor, DEFAULT_SPHERE_COLOR)}
         isAiSpeaking={isAiSpeaking}
         aiAudioLevel={aiAudioLevel}
         isThinking={sending || isPreparingAiSpeech || Boolean(runningActionId)}

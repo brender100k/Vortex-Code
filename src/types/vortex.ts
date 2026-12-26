@@ -57,7 +57,13 @@ export type MusicPlatform =
 
 export type MusicPlatformPreference = MusicPlatform | 'ask';
 
-export type FloatingVoiceStatus = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
+export type FloatingVoiceStatus =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'reconnecting'
+  | 'error';
 
 export interface RecentTrackEntry {
   title: string;
@@ -253,6 +259,8 @@ export interface UserProfile {
   runInBackground: boolean;
   cursorId?: string;
   cursorOnWindows?: boolean;
+  sphereColor?: string;
+  continuousListening?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -717,6 +725,11 @@ export interface VortexDesktopBridge {
     status?: FloatingVoiceStatus;
     audioLevel?: number;
     note?: string;
+    sphereColor?: string;
+    continuousListening?: boolean;
+    micActive?: boolean;
+    reconnecting?: boolean;
+    warning?: string;
   }) => void;
   getExtensionStatus: () => Promise<{
     connected: boolean;

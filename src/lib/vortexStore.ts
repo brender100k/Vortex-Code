@@ -47,6 +47,11 @@ export async function ensureUserProfile(uid: string, email: string, displayName:
         ...data,
         cursorId: data.cursorId || 'default',
         cursorOnWindows: Boolean(data.cursorOnWindows),
+        sphereColor:
+          typeof data.sphereColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.sphereColor)
+            ? data.sphereColor
+            : '#E53935',
+        continuousListening: Boolean(data.continuousListening),
       };
     }
     const cleanName = (displayName || email.split('@')[0] || 'Senhor').trim().slice(0, 80);
@@ -66,6 +71,8 @@ export async function ensureUserProfile(uid: string, email: string, displayName:
       runInBackground: true,
       cursorId: 'default',
       cursorOnWindows: false,
+      sphereColor: '#E53935',
+      continuousListening: false,
     };
     await setDoc(ref, {
       ...fresh,
@@ -95,6 +102,15 @@ export async function updateUserProfile(uid: string, partial: Partial<UserProfil
   if (partial.runInBackground !== undefined) allowed.runInBackground = Boolean(partial.runInBackground);
   if (partial.cursorId !== undefined) allowed.cursorId = String(partial.cursorId).slice(0, 40) || 'default';
   if (partial.cursorOnWindows !== undefined) allowed.cursorOnWindows = Boolean(partial.cursorOnWindows);
+  if (partial.sphereColor !== undefined) {
+    const cleanHex = String(partial.sphereColor).trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(cleanHex)) {
+      allowed.sphereColor = cleanHex.toUpperCase();
+    }
+  }
+  if (partial.continuousListening !== undefined) {
+    allowed.continuousListening = Boolean(partial.continuousListening);
+  }
 
   try {
     await updateDoc(ref, allowed);
