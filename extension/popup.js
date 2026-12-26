@@ -5,6 +5,14 @@ const hintEl = document.getElementById('hint');
 const trackEl = document.getElementById('track');
 const verEl = document.getElementById('ver');
 
+const SOURCE_LABELS = {
+  spotify: 'Spotify',
+  youtube: 'YouTube',
+  youtube_music: 'YouTube Music',
+  deezer: 'Deezer',
+  soundcloud: 'SoundCloud',
+};
+
 function refresh() {
   chrome.runtime.sendMessage({ type: 'status' }, (res) => {
     if (res && res.version && verEl) {
@@ -25,7 +33,7 @@ function refresh() {
     }
     if (res && res.lastTrack && res.lastTrack.title) {
       trackEl.style.display = 'block';
-      const src = res.lastTrack.source === 'spotify' ? 'Spotify' : 'YouTube';
+      const src = SOURCE_LABELS[res.lastTrack.source] || 'Música';
       trackEl.textContent = `${res.lastTrack.playing ? 'Tocando' : 'Pausado'} (${src}): ${res.lastTrack.title}`;
     } else {
       trackEl.style.display = 'none';
@@ -41,6 +49,15 @@ document.getElementById('yt').addEventListener('click', () => {
 });
 document.getElementById('sp').addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'quick_open_music', url: 'https://open.spotify.com' });
+});
+document.getElementById('ytm').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'quick_open_music', url: 'https://music.youtube.com' });
+});
+document.getElementById('dz').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'quick_open_music', url: 'https://www.deezer.com' });
+});
+document.getElementById('sc').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'quick_open_music', url: 'https://soundcloud.com' });
 });
 document.getElementById('media').addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'music_control', action: 'toggle' }, () => setTimeout(refresh, 250));

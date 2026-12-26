@@ -21,6 +21,8 @@ export interface LiveStartPayload {
     source?: string;
     playing?: boolean;
     preferredPlatform?: string;
+    activePlatform?: string;
+    recentTracks?: string[];
   };
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }

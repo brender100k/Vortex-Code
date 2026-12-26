@@ -325,6 +325,46 @@ export const ActionHistoryModal: React.FC<ActionHistoryModalProps> = ({
                       </div>
                     </div>
 
+                    {(entry.cwd || entry.reason || entry.source || entry.signatureStatus || entry.installedVersion) && (
+                      <div className="mt-2 space-y-0.5 rounded-lg border border-[#23262F] bg-[#121418] px-3 py-2 text-[11px] text-[#A1A9B5]">
+                        {entry.cwd && (
+                          <p className="truncate font-mono">
+                            <span className="font-sans font-semibold text-[#7E8794]">Pasta: </span>
+                            {entry.cwd}
+                          </p>
+                        )}
+                        {entry.reason && (
+                          <p>
+                            <span className="font-semibold text-[#7E8794]">Motivo: </span>
+                            {entry.reason}
+                          </p>
+                        )}
+                        {entry.source && (
+                          <p className="truncate">
+                            <span className="font-semibold text-[#7E8794]">Origem: </span>
+                            {entry.source}
+                          </p>
+                        )}
+                        {entry.signatureStatus && (
+                          <p>
+                            <span className="font-semibold text-[#7E8794]">Assinatura: </span>
+                            <span className={entry.signatureStatus === 'Valid' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}>
+                              {entry.signatureStatus}
+                            </span>
+                            {typeof entry.sizeBytes === 'number' && entry.sizeBytes > 0
+                              ? ` · ${(entry.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                              : ''}
+                          </p>
+                        )}
+                        {entry.installedVersion && (
+                          <p className="text-[#86EFAC]">
+                            <span className="font-semibold">Versão confirmada: </span>
+                            {entry.installedVersion}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
                     <pre className="mt-2.5 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-[#23262F] bg-[#0F1012] px-3 py-2 font-mono text-[11.5px] text-[#DCE0E8]">
                       {entry.payload}
                     </pre>

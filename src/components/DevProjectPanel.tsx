@@ -14,6 +14,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { computeUnifiedDiff, findRunnableFiles, formatFileSize } from '../lib/devFiles';
@@ -40,6 +41,8 @@ interface DevProjectPanelProps {
   onStopRun: () => void;
   onClearConsole: () => void;
   onFixRunError: () => void;
+  undoCount?: number;
+  onUndo?: () => void;
   onClosePanel?: () => void;
 }
 
@@ -63,6 +66,8 @@ export const DevProjectPanel: React.FC<DevProjectPanelProps> = ({
   onStopRun,
   onClearConsole,
   onFixRunError,
+  undoCount = 0,
+  onUndo,
   onClosePanel,
 }) => {
   const t = getTranslations(language);
@@ -158,6 +163,17 @@ export const DevProjectPanel: React.FC<DevProjectPanelProps> = ({
         <div className="flex shrink-0 items-center gap-1">
           {project && (
             <>
+              {undoCount > 0 && onUndo && (
+                <button
+                  type="button"
+                  onClick={onUndo}
+                  title={t.devUndoButton}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#2C3039] bg-[#1B1D23] px-2 text-[11px] font-medium text-[#DCE0E8] transition-colors hover:bg-[#242730] hover:text-white whitespace-nowrap shrink-0"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  <span>{t.devUndoButton}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onRefreshFiles}

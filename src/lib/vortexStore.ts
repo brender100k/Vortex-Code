@@ -174,12 +174,12 @@ export async function saveApiKeyRecord(
 ): Promise<ApiKeyRecord> {
   const path = `users/${uid}/apiKeys/${providerId}`;
   const ref = doc(db, 'users', uid, 'apiKeys', providerId);
-  const compactItems = items.slice(0, 60).map((it) => ({
-    id: String(it.id).slice(0, 120),
-    name: String(it.name || it.id).slice(0, 80),
+  const compactItems = items.map((it) => ({
+    id: String(it.id).slice(0, 160),
+    name: String(it.name || it.id).slice(0, 120),
     ...('hasVision' in it ? { hasVision: Boolean(it.hasVision) } : {}),
     ...('isFree' in it ? { isFree: Boolean(it.isFree) } : {}),
-    ...('description' in it && it.description ? { description: String(it.description).slice(0, 80) } : {}),
+    ...('description' in it && it.description ? { description: String(it.description).slice(0, 120) } : {}),
   }));
 
   const record: ApiKeyRecord = {

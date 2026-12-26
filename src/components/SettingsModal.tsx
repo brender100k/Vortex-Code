@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   EmailAuthProvider,
   reauthenticateWithCredential,
@@ -19,6 +19,7 @@ import {
   Mic,
   Monitor,
   MousePointer2,
+  Music2,
   Package,
   Puzzle,
   RefreshCw,
@@ -42,6 +43,7 @@ import {
   type ApiKeyProviderId,
   type ApiKeyRecord,
   type ChatProviderId,
+  type MusicPlatformPreference,
   type PermissionRule,
   type ProviderCatalogMeta,
   type ProviderModelItem,
@@ -50,6 +52,8 @@ import {
   type VoiceProviderId,
 } from '../types/vortex';
 import { VORTEX_CURSORS, svgToDataUrl } from '../lib/cursors';
+import { getOfficialApiKeyUrl, isOfficialApiKeyUrl } from '../lib/officialLinks';
+import { MUSIC_PLATFORM_LABELS } from '../lib/musicCommands';
 import { speakText } from '../lib/speech';
 import { getTranslations, LANGUAGE_OPTIONS, type AppLanguage } from '../lib/i18n';
 import { AdminPanel } from './AdminPanel';
@@ -87,8 +91,17 @@ interface SettingsModalProps {
   extensionConnectedVersion?: string;
   extensionNeedsReload?: boolean;
   onCheckExtensionStatus?: () => void;
-  preferredMusicPlatform?: 'spotify' | 'youtube';
-  onChangePreferredMusicPlatform?: (platform: 'spotify' | 'youtube') => void;
+  preferredMusicPlatform?: MusicPlatformPreference;
+  onChangePreferredMusicPlatform?: (platform: MusicPlatformPreference) => void;
+  spotifyStatus?: {
+    configured: boolean;
+    connected: boolean;
+    displayName: string;
+    product: string;
+  };
+  spotifyBusy?: boolean;
+  onSpotifyLogin?: () => Promise<void>;
+  onSpotifyLogout?: () => Promise<void>;
   language?: AppLanguage;
   onChangeLanguage?: (lang: AppLanguage) => void;
   desktopAiStudioStatus?: {
@@ -127,8 +140,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   extensionConnectedVersion,
   extensionNeedsReload,
   onCheckExtensionStatus,
-  preferredMusicPlatform = 'spotify',
+  preferredMusicPlatform = 'ask',
   onChangePreferredMusicPlatform,
+  spotifyStatus,
+  spotifyBusy = false,
+  onSpotifyLogin,
+  onSpotifyLogout,
   language = 'pt',
   onChangeLanguage,
   desktopAiStudioStatus,
@@ -145,6 +162,76 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     Partial<Record<ApiKeyProviderId, { kind: 'ok' | 'error'; text: string }>>
   >({});
   const [testingVoice, setTestingVoice] = useState(false);
+  const [readyToPasteProvider, setReadyToPasteProvider] = useState<ApiKeyProviderId | null>(null);
+  const keyInputRefs = useRef<Partial<Record<ApiKeyProviderId, HTMLInputElement | null>>>({});
+  const pendingReturnProviderRef = useRef<ApiKeyProviderId | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const focusPendingInput = () => {
+      const pid = pendingReturnProviderRef.current;
+      if (!pid) return;
+      pendingReturnProviderRef.current = null;
+      setReadyToPasteProvider(pid);
+      window.setTimeout(() => {
+        const el = keyInputRefs.current[pid];
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.focus();
+          el.select();
+        }
+      }, 120);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') focusPendingInput();
+    };
+    window.addEventListener('focus', focusPendingInput);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', focusPendingInput);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [open]);
+
+  const handleOpenOfficialApiLink = async (providerId: ApiKeyProviderId, fallbackUrl: string) => {
+    const candidate = getOfficialApiKeyUrl(providerId) || fallbackUrl;
+    if (!isOfficialApiKeyUrl(candidate, providerId)) {
+      setFeedback((prev) => ({
+        ...prev,
+        [providerId]: {
+          kind: 'error',
+          text: 'Endereço bloqueado: apenas o link oficial https:// deste serviço é permitido.',
+        },
+      }));
+      return;
+    }
+    pendingReturnProviderRef.current = providerId;
+    setReadyToPasteProvider(providerId);
+    const desktop = window.vortexDesktop;
+    if (desktop?.isDesktop && desktop.openExternal) {
+      const res = await desktop.openExternal(candidate, { apiProviderId: providerId });
+      if (!res?.ok) {
+        pendingReturnProviderRef.current = null;
+        setFeedback((prev) => ({
+          ...prev,
+          [providerId]: {
+            kind: 'error',
+            text: res?.error || 'Não foi possível abrir o navegador padrão.',
+          },
+        }));
+        return;
+      }
+    } else {
+      window.open(candidate, '_blank', 'noopener,noreferrer');
+    }
+    setFeedback((prev) => ({
+      ...prev,
+      [providerId]: {
+        kind: 'ok',
+        text: 'Link oficial aberto no navegador padrão. Ao voltar, cole a chave aqui e clique em Verificar.',
+      },
+    }));
+  };
 
   // Change password state
   const [currentPwd, setCurrentPwd] = useState('');
@@ -425,15 +512,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <p className="mt-1 text-xs text-[#8E96A4]">{meta.description}</p>
           </div>
-          <a
-            href={meta.getApiUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() => void handleOpenOfficialApiLink(meta.id, meta.getApiUrl)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#30343E] bg-[#1C1E24] px-3 py-1.5 text-xs font-medium text-[#E4E7EC] transition-colors hover:border-[#454B58] hover:bg-[#252830] hover:text-white whitespace-nowrap shrink-0"
           >
             <span>Get API</span>
             <ExternalLink className="h-3 w-3" />
-          </a>
+          </button>
         </div>
 
         {hasSaved ? (
@@ -461,11 +547,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="mt-3 flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
               <input
+                ref={(el) => {
+                  keyInputRefs.current[meta.id] = el;
+                }}
                 type={showKey[meta.id] ? 'text' : 'password'}
                 value={draft}
-                onChange={(e) => setDraftKeys((prev) => ({ ...prev, [meta.id]: e.target.value }))}
-                placeholder={meta.keyPlaceholder}
-                className="w-full rounded-lg border border-[#2A2D35] bg-[#0F1012] py-2 pl-3 pr-9 font-mono text-xs text-[#F2F3F5] placeholder-[#565E6B] focus:border-[#4A505E]"
+                onChange={(e) => {
+                  setDraftKeys((prev) => ({ ...prev, [meta.id]: e.target.value }));
+                  if (readyToPasteProvider === meta.id) setReadyToPasteProvider(null);
+                }}
+                placeholder={
+                  readyToPasteProvider === meta.id
+                    ? 'Cole a chave aqui (Ctrl+V) e clique em Verificar'
+                    : meta.keyPlaceholder
+                }
+                className={`w-full rounded-lg border bg-[#0F1012] py-2 pl-3 pr-9 font-mono text-xs text-[#F2F3F5] placeholder-[#565E6B] focus:border-[#4A505E] ${
+                  readyToPasteProvider === meta.id
+                    ? 'border-[#E53935]/80 ring-1 ring-[#E53935]/40'
+                    : 'border-[#2A2D35]'
+                }`}
               />
               <button
                 type="button"
@@ -521,9 +621,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }`}
                   >
                     <span className="truncate pr-2 font-mono">{m.name || m.id}</span>
-                    <span className="shrink-0 text-[11px] text-[#8E96A4]">
-                      {m.hasVision ? 'Com visão' : 'Sem visão'}
-                      {isSelected ? ' · Ativo' : ''}
+                    <span className="flex shrink-0 items-center gap-2 text-[11px] text-[#8E96A4]">
+                      {typeof m.isFree === 'boolean' && (
+                        <span
+                          className={
+                            m.isFree
+                              ? 'text-[#86EFAC] font-medium'
+                              : 'text-[#FCD34D] font-medium'
+                          }
+                        >
+                          {m.isFree ? 'Grátis' : 'Pago'}
+                        </span>
+                      )}
+                      <span>
+                        {m.hasVision ? 'Com visão' : 'Sem visão'}
+                        {isSelected ? ' · Ativo' : ''}
+                      </span>
                     </span>
                   </button>
                 );
@@ -718,6 +831,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   ? 'Gemini Flash'
                                   : 'Gemini Flash Lite'
                                 : m.name}
+                            </span>
+                            <span className="text-xs font-medium text-[#86EFAC]">
+                              · Grátis
                             </span>
                             <span className="text-xs text-[#8E96A4]">
                               · {m.hasVision ? t.withVision : t.noVision}
@@ -1162,7 +1278,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <p className="mt-1.5 text-xs text-[#8E96A4]">
                         Compatível com <strong className="text-white">Opera GX</strong>, Google
                         Chrome, Microsoft Edge e Brave. Reutiliza uma única aba dedicada de música
-                        para Spotify Web e YouTube.
+                        para Spotify, YouTube, YouTube Music, Deezer e SoundCloud.
                       </p>
                       <p className="mt-2 text-xs text-[#B0B7C3]">
                         {extensionConnected && extensionNeedsReload
@@ -1198,7 +1314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-3">
                     <div>
                       <h5 className="font-display text-sm font-semibold text-white">
                         {t.musicPlatformTitle}
@@ -1207,29 +1323,89 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {t.musicPlatformDesc}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 rounded-lg bg-[#0F1012] p-1">
-                      <button
-                        type="button"
-                        onClick={() => onChangePreferredMusicPlatform?.('spotify')}
-                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          preferredMusicPlatform === 'spotify'
-                            ? 'bg-[#1DB954]/20 text-[#4ADE80] border border-[#1DB954]/40'
-                            : 'text-[#8E96A4] hover:text-white border border-transparent'
-                        }`}
-                      >
-                        Spotify Web
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangePreferredMusicPlatform?.('youtube')}
-                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          preferredMusicPlatform === 'youtube'
-                            ? 'bg-[#E53935]/20 text-[#FCA5A5] border border-[#E53935]/40'
-                            : 'text-[#8E96A4] hover:text-white border border-transparent'
-                        }`}
-                      >
-                        YouTube
-                      </button>
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#0F1012] p-1">
+                      {(
+                        [
+                          { id: 'ask', label: 'Perguntar sempre' },
+                          { id: 'spotify', label: MUSIC_PLATFORM_LABELS.spotify },
+                          { id: 'youtube', label: MUSIC_PLATFORM_LABELS.youtube },
+                          { id: 'youtube_music', label: MUSIC_PLATFORM_LABELS.youtube_music },
+                          { id: 'deezer', label: MUSIC_PLATFORM_LABELS.deezer },
+                          { id: 'soundcloud', label: MUSIC_PLATFORM_LABELS.soundcloud },
+                        ] as Array<{ id: MusicPlatformPreference; label: string }>
+                      ).map((opt) => {
+                        const active = preferredMusicPlatform === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onChangePreferredMusicPlatform?.(opt.id)}
+                            className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              active
+                                ? opt.id === 'spotify'
+                                  ? 'border-[#1DB954]/50 bg-[#1DB954]/20 text-[#4ADE80]'
+                                  : opt.id === 'ask'
+                                    ? 'border-[#4A505E] bg-[#22252C] text-white'
+                                    : 'border-[#E53935]/50 bg-[#E53935]/20 text-[#FCA5A5]'
+                                : 'border-transparent text-[#8E96A4] hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#272A32] bg-[#131417] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <Music2 className="h-4 w-4 text-[#1DB954]" />
+                        <h5 className="font-display text-sm font-semibold text-white">
+                          Spotify Web API (fallback oficial)
+                        </h5>
+                      </div>
+                      <p className="mt-1 text-xs text-[#8E96A4]">
+                        Se o clique no Spotify Web falhar, o Vortex Code usa a API oficial com seu
+                        login. Controlar a reprodução remotamente exige uma conta{' '}
+                        <strong className="text-[#D0D5DD]">Spotify Premium</strong>.
+                      </p>
+                      {spotifyStatus?.connected && (
+                        <p className="mt-1.5 text-xs font-medium text-[#4ADE80]">
+                          Conectado como {spotifyStatus.displayName || 'Spotify'}
+                          {spotifyStatus.product ? ` · ${spotifyStatus.product}` : ''}
+                        </p>
+                      )}
+                      {!spotifyStatus?.connected && spotifyStatus && !spotifyStatus.configured && (
+                        <p className="mt-1.5 text-xs text-[#FCD34D]">
+                          Defina SPOTIFY_CLIENT_ID e SPOTIFY_CLIENT_SECRET no servidor para habilitar o login OAuth.
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {spotifyStatus?.connected ? (
+                        <button
+                          type="button"
+                          disabled={spotifyBusy}
+                          onClick={() => void onSpotifyLogout?.()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#30343E] bg-[#1C1E24] px-3 py-2 text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#2A1719] disabled:opacity-60"
+                        >
+                          {spotifyBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>Desconectar</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={spotifyBusy || !spotifyStatus?.configured}
+                          onClick={() => void onSpotifyLogin?.()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1DB954] px-3.5 py-2 text-xs font-semibold text-[#0B0E0C] transition-colors hover:bg-[#1ed760] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {spotifyBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>Conectar Spotify</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

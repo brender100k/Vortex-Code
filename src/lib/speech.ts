@@ -119,6 +119,7 @@ function pickSupportedAudioMimeType(): string {
 
 export async function startAudioRecording(options?: {
   onError?: (msg: string) => void;
+  onAudioLevel?: (level: number) => void;
 }): Promise<RecordedAudioSession | null> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     options?.onError?.('Microfone indisponível neste dispositivo.');
@@ -156,8 +157,49 @@ export async function startAudioRecording(options?: {
 
   let cancelled = false;
   let stopped = false;
+  let levelTimer: number | null = null;
+  let levelCtx: AudioContext | null = null;
+
+  if (options?.onAudioLevel) {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        levelCtx = new AudioCtx();
+        const src = levelCtx.createMediaStreamSource(stream);
+        const analyser = levelCtx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        levelTimer = window.setInterval(() => {
+          if (stopped || cancelled) return;
+          analyser.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128;
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const normalized = Math.min(1, Math.max(0, rms * 3.8));
+          options.onAudioLevel?.(normalized);
+        }, 55);
+      }
+    } catch {
+      // ignore analyser fallback
+    }
+  }
 
   const stopTracks = () => {
+    if (levelTimer !== null) {
+      window.clearInterval(levelTimer);
+      levelTimer = null;
+    }
+    if (levelCtx) {
+      levelCtx.close().catch(() => {});
+      levelCtx = null;
+    }
+    options?.onAudioLevel?.(0);
     stream.getTracks().forEach((t) => t.stop());
   };
 

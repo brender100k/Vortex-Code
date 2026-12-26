@@ -47,7 +47,8 @@ const DEV_PREVIEW_CSP =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'unsafe-inline' https: data: blob:; img-src https: data: blob:; font-src https: data: blob:; media-src https: data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">`;
 
 const DEV_PREVIEW_ERROR_AND_NAV_BRIDGE = `<script>(function(){try{
-var sendErr=function(msg){try{parent.postMessage({type:'vortex-preview-error',message:String(msg||'').slice(0,400)},'*');}catch(_){}};
+var recordedErrors=[];
+var sendErr=function(msg){var clean=String(msg||'').slice(0,400);if(clean&&recordedErrors.indexOf(clean)===-1)recordedErrors.push(clean);try{parent.postMessage({type:'vortex-preview-error',message:clean},'*');}catch(_){}};
 window.addEventListener('error',function(e){sendErr((e&&e.message)||'Erro de execução na página');});
 window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;sendErr((r&&r.message)||String(r||'Erro assíncrono na página'));});
 var origConsoleErr=console.error;
@@ -72,6 +73,75 @@ document.addEventListener('click',function(ev){
     ev.preventDefault();
   }
 },true);
+window.addEventListener('message',function(ev){
+  if(!ev.data||ev.data.type!=='vortex-preview-audit-request')return;
+  setTimeout(function(){
+    var brokenLinks=[];
+    var brokenImages=[];
+    var testedButtons=0;
+    var testedLinks=0;
+    var imgs=document.querySelectorAll('img');
+    for(var i=0;i<imgs.length;i++){
+      var img=imgs[i];
+      if(img.complete&&img.naturalWidth===0){
+        brokenImages.push(img.getAttribute('alt')||img.getAttribute('src')||'Imagem quebrada');
+      }
+    }
+    var clickables=Array.prototype.slice.call(document.querySelectorAll('a[href], button')).slice(0,40);
+    for(var j=0;j<clickables.length;j++){
+      var el=clickables[j];
+      var rect=el.getBoundingClientRect();
+      if(rect.width===0||rect.height===0)continue;
+      if(el.tagName==='A'){
+        var href=(el.getAttribute('href')||'').trim();
+        if(!href||href==='#'){
+          brokenLinks.push('Link vazio ou apenas "#" em: '+(el.textContent||'').trim().slice(0,40));
+          continue;
+        }
+        if(/^javascript:/i.test(href)){
+          brokenLinks.push('Link javascript: inválido');
+          continue;
+        }
+        if(href.charAt(0)==='#'){
+          var tid=href.slice(1);
+          var target=document.getElementById(tid)||document.querySelector('[name="'+tid.replace(/"/g,'')+'"]');
+          if(!target){
+            brokenLinks.push('Âncora sem destino: '+href);
+          }else{
+            el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+          }
+          testedLinks++;
+        }else{
+          testedLinks++;
+        }
+      }else if(el.tagName==='BUTTON'){
+        var bType=(el.getAttribute('type')||'button').toLowerCase();
+        if(bType==='submit'||el.disabled)continue;
+        try{
+          el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+          testedButtons++;
+        }catch(err){
+          sendErr('Botão lançou erro: '+(err&&err.message||String(err)));
+        }
+      }
+    }
+    var rootEl=document.getElementById('root')||document.body;
+    var whiteScreen=!rootEl||rootEl.innerHTML.trim().length===0||((document.body.innerText||'').trim().length<8&&document.body.getBoundingClientRect().height<40);
+    var overflow=document.documentElement.scrollWidth>window.innerWidth+8;
+    try{
+      parent.postMessage({
+        type:'vortex-preview-audit-result',
+        testedButtons:testedButtons,
+        testedLinks:testedLinks,
+        brokenLinks:brokenLinks.slice(0,20),
+        brokenImages:brokenImages.slice(0,15),
+        consoleErrors:recordedErrors.slice(0,15),
+        overflow:overflow,
+        whiteScreen:whiteScreen
+      },'*');
+    }catch(_){}
+  },120);
+});
 }catch(_){}})();</script>`;
 
 function injectPreviewIsolation(html) {

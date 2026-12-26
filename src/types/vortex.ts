@@ -1,5 +1,5 @@
 export const ADMIN_EMAIL = 'brender2028@gmail.com';
-export const EXTENSION_VERSION = '1.3.0';
+export const EXTENSION_VERSION = '1.4.0';
 
 export type ChatProviderId =
   | 'free_gemini'
@@ -27,8 +27,12 @@ export type VoiceProviderId =
 
 export type ActionType =
   | 'open_url'
+  | 'play_music'
   | 'youtube_play'
   | 'spotify_play'
+  | 'youtube_music_play'
+  | 'deezer_play'
+  | 'soundcloud_play'
   | 'music_control'
   | 'open_app'
   | 'close_app'
@@ -44,7 +48,24 @@ export type ActionType =
   | 'alarm_list'
   | 'alarm_delete';
 
-export type MusicPlatform = 'spotify' | 'youtube';
+export type MusicPlatform =
+  | 'spotify'
+  | 'youtube'
+  | 'youtube_music'
+  | 'deezer'
+  | 'soundcloud';
+
+export type MusicPlatformPreference = MusicPlatform | 'ask';
+
+export type FloatingVoiceStatus = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
+
+export interface RecentTrackEntry {
+  title: string;
+  artist?: string;
+  source?: MusicPlatform | 'none';
+  query?: string;
+  playedAt: number;
+}
 
 export type MusicControlAction =
   | 'pause'
@@ -67,7 +88,7 @@ export interface MusicTimingStep {
 export interface MusicState {
   title: string;
   artist?: string;
-  source: 'spotify' | 'youtube' | 'none';
+  source: MusicPlatform | 'none';
   playing: boolean;
   volume?: number;
   muted?: boolean;
@@ -98,6 +119,8 @@ export interface CommandSafetyAnalysis {
   severity: 'safe' | 'caution' | 'danger';
   needsUac: boolean;
   isLongTask: boolean;
+  isReadOnly?: boolean;
+  requiresAlwaysConfirm?: boolean;
   warnings: string[];
   lines: CommandLineAnalysis[];
 }
@@ -109,6 +132,10 @@ export interface ActionLiveProgress {
   elapsedMs: number;
   status: 'running' | 'verifying' | 'done';
   requiresUac?: boolean;
+  cwd?: string;
+  downloadPercent?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
 }
 
 export interface AlarmItem {
@@ -149,6 +176,12 @@ export interface ActionHistoryEntry {
   createdAt: string;
   finishedAt?: string;
   sourceBlockedReason?: string;
+  cwd?: string;
+  reason?: string;
+  source?: string;
+  sizeBytes?: number;
+  signatureStatus?: string;
+  installedVersion?: string;
 }
 
 export interface ActionExecutionResponse {
@@ -163,6 +196,7 @@ export interface ActionExecutionResponse {
   stopped?: boolean;
   cancelled?: boolean;
   verifiedInstalled?: boolean;
+  installedVersion?: string;
   openedApp?: boolean;
   openedAppDetail?: string;
   uacDenied?: boolean;
@@ -333,6 +367,8 @@ export interface DevCompileResult {
   desktopOverflow?: boolean;
   mobileOverflow?: boolean;
   testedButtons?: number;
+  testedLinks?: number;
+  brokenImages?: string[];
   desktopScreenshot?: string;
   mobileScreenshot?: string;
 }
@@ -360,6 +396,14 @@ export interface DevProjectCardData {
   unknownPackages?: string[];
   desktopScreenshot?: string;
   mobileScreenshot?: string;
+  testedButtons?: number;
+  testedLinks?: number;
+  brokenImages?: string[];
+  brokenLinks?: string[];
+  consoleErrors?: string[];
+  desktopOverflow?: boolean;
+  mobileOverflow?: boolean;
+  canUndo?: boolean;
   attempts: number;
   readyAt: string;
 }
@@ -384,6 +428,11 @@ export interface VortexAction {
   payload: string;
   description?: string;
   installTarget?: string;
+  cwd?: string;
+  reason?: string;
+  source?: string;
+  sizeBytes?: number;
+  signatureStatus?: string;
   requiresUac?: boolean;
   attempt?: number;
   maxAttempts?: number;
@@ -558,8 +607,12 @@ export const ELEVENLABS_CURATED_VOICES: ProviderVoiceItem[] = [
 
 export const ACTION_LABELS: Record<string, string> = {
   open_url: 'Abrir sites e URLs no navegador',
+  play_music: 'Tocar músicas pela extensão na plataforma escolhida',
   youtube_play: 'Tocar músicas no YouTube pela aba dedicada',
-  spotify_play: 'Tocar músicas no Spotify Web pela aba dedicada',
+  spotify_play: 'Tocar músicas no Spotify Web/API pela aba dedicada',
+  youtube_music_play: 'Tocar músicas no YouTube Music pela aba dedicada',
+  deezer_play: 'Tocar músicas no Deezer pela aba dedicada',
+  soundcloud_play: 'Tocar músicas no SoundCloud pela aba dedicada',
   music_control: 'Controlar música (pausar, próxima, volume, repetir)',
   open_app: 'Abrir aplicativos do Windows',
   close_app: 'Fechar aplicativos do Windows',
@@ -583,7 +636,10 @@ export interface VortexDesktopBridge {
   openApp: (target: string) => Promise<{ ok: boolean; error?: string }>;
   closeApp: (name: string) => Promise<{ ok: boolean; error?: string }>;
   systemPower: (mode: 'shutdown' | 'restart' | 'sleep' | 'lock') => Promise<{ ok: boolean; error?: string }>;
-  openExternal: (url: string) => Promise<{ ok: boolean }>;
+  openExternal: (
+    url: string,
+    options?: { apiProviderId?: ApiKeyProviderId }
+  ) => Promise<{ ok: boolean; error?: string }>;
   captureScreen: () => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
   sendBrowserCommand: (payload: Record<string, unknown>) => Promise<{
     ok: boolean;
@@ -596,18 +652,22 @@ export interface VortexDesktopBridge {
     error?: string;
   }>;
   playMusic: (input: {
-    platform: 'spotify' | 'youtube';
+    platform: MusicPlatform;
     query: string;
     newTab?: boolean;
     focus?: boolean;
+    excludeTracks?: string[];
   }) => Promise<{
     ok: boolean;
     confirmed: boolean;
     playing?: boolean;
-    source: 'spotify' | 'youtube' | 'none';
-    fallbackFrom?: 'spotify';
-    spotifyReason?: string;
+    source: MusicPlatform | 'none';
     notLoggedIn?: boolean;
+    spotifyApiAttempted?: boolean;
+    requiresPremium?: boolean;
+    noActiveDevice?: boolean;
+    canAskSwitch?: boolean;
+    via?: 'extension' | 'spotify_api';
     title?: string;
     artist?: string;
     url?: string;
@@ -622,7 +682,7 @@ export interface VortexDesktopBridge {
     playing?: boolean;
     title?: string;
     artist?: string;
-    source?: 'spotify' | 'youtube' | 'none';
+    source?: MusicPlatform | 'none';
     volume?: number;
     muted?: boolean;
     repeat?: boolean;
@@ -631,10 +691,33 @@ export interface VortexDesktopBridge {
     timings?: MusicTimingStep[];
   }>;
   getMusicState?: () => Promise<MusicState | null>;
+  spotifyStatus?: () => Promise<{
+    connected: boolean;
+    configured: boolean;
+    displayName?: string;
+    product?: string;
+  }>;
+  spotifyLogin?: () => Promise<{
+    ok: boolean;
+    connected?: boolean;
+    displayName?: string;
+    product?: string;
+    error?: string;
+  }>;
+  spotifyLogout?: () => Promise<{ ok: boolean }>;
+  onSpotifyAuthChange?: (
+    callback: (status: { connected: boolean; displayName?: string; product?: string }) => void
+  ) => () => void;
   setFloatingPanel: (enabled: boolean) => Promise<void>;
   setBackgroundMode: (enabled: boolean) => Promise<void>;
   setAuthState?: (signedIn: boolean) => Promise<void>;
-  syncFloatingState?: (state: { hasVision: boolean; liveScreenActive: boolean }) => void;
+  syncFloatingState?: (state: {
+    hasVision: boolean;
+    liveScreenActive: boolean;
+    status?: FloatingVoiceStatus;
+    audioLevel?: number;
+    note?: string;
+  }) => void;
   getExtensionStatus: () => Promise<{
     connected: boolean;
     clients: number;
@@ -669,18 +752,47 @@ export interface VortexDesktopBridge {
     flashLiteModel?: string;
   }>;
   removeAiStudioKey?: () => Promise<{ ok: boolean }>;
+  listProviderKeys?: () => Promise<{
+    ok: boolean;
+    encryptionAvailable: boolean;
+    keys: Record<
+      string,
+      {
+        providerId: string;
+        maskedKey: string;
+        hasKey: boolean;
+        verified: boolean;
+        items: Array<ProviderModelItem | ProviderVoiceItem>;
+      }
+    >;
+  }>;
+  saveProviderKey?: (payload: {
+    providerId: ApiKeyProviderId | 'free_gemini';
+    apiKey: string;
+    items: Array<ProviderModelItem | ProviderVoiceItem>;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    encryptionAvailable?: boolean;
+    providerId?: string;
+    maskedKey?: string;
+    items?: Array<ProviderModelItem | ProviderVoiceItem>;
+    verified?: boolean;
+  }>;
+  removeProviderKey?: (providerId: ApiKeyProviderId | 'free_gemini') => Promise<{ ok: boolean }>;
   applyWindowsCursor?: (
     curBase64: string,
     cursorId: string
   ) => Promise<{ ok: boolean; error?: string }>;
   restoreWindowsCursor?: () => Promise<{ ok: boolean; error?: string }>;
-  onQuickAction?: (callback: (action: 'mic' | 'screenshot' | 'close_floating') => void) => () => void;
+  onQuickAction?: (callback: (action: 'mic' | 'mic_cancel' | 'screenshot' | 'close_floating') => void) => () => void;
   prepareAction?: (input: {
     action: VortexAction;
     sourceMeta?: ActionSourceMeta;
   }) => Promise<{
     ok: boolean;
     confirmationId?: string;
+    cwd?: string;
     entry?: ActionHistoryEntry;
     blocked?: boolean;
     error?: string;
@@ -690,6 +802,7 @@ export interface VortexDesktopBridge {
     action: VortexAction;
     confirmationId?: string;
     confirmed?: boolean;
+    sessionReadOnlyApproved?: boolean;
     sourceMeta?: ActionSourceMeta;
   }) => Promise<ActionExecutionResponse>;
   cancelPendingAction?: (confirmationId: string, reason?: string) => Promise<{ ok: boolean; entry?: ActionHistoryEntry }>;
@@ -698,6 +811,26 @@ export interface VortexDesktopBridge {
   getActionHistory?: () => Promise<ActionHistoryEntry[]>;
   clearActionHistory?: () => Promise<{ ok: boolean }>;
   onActionHistoryUpdate?: (callback: (entries: ActionHistoryEntry[]) => void) => () => void;
+  devSetReadOnlySession?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
+  devVerifySignature?: (filePath: string) => Promise<{
+    ok: boolean;
+    status: string;
+    isValid: boolean;
+    sizeBytes?: number;
+    publisher?: string;
+    issuer?: string;
+    thumbprint?: string;
+    error?: string;
+  }>;
+  devDownloadOfficialInstaller?: (input: { url: string; fileName?: string }) => Promise<{
+    ok: boolean;
+    filePath?: string;
+    source?: string;
+    sizeBytes?: number;
+    signatureStatus?: string;
+    publisher?: string;
+    error?: string;
+  }>;
   alarmCreate?: (input: {
     title: string;
     time: string;

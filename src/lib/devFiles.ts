@@ -451,7 +451,8 @@ const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'unsafe-inline' https: data: blob:; img-src https: data: blob:; font-src https: data: blob:; media-src https: data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">`;
 
 const PREVIEW_ERROR_BRIDGE_SCRIPT = `<script>(function(){try{
-var send=function(msg){try{parent.postMessage({type:'vortex-preview-error',message:String(msg||'').slice(0,400)},'*');}catch(_){}};
+var recordedErrors=[];
+var send=function(msg){var clean=String(msg||'').slice(0,400);if(clean&&recordedErrors.indexOf(clean)===-1)recordedErrors.push(clean);try{parent.postMessage({type:'vortex-preview-error',message:clean},'*');}catch(_){}};
 window.addEventListener('error',function(e){send((e&&e.message)||'Erro de execução na página');});
 window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;send((r&&r.message)||String(r||'Erro assíncrono na página'));});
 var origConsoleErr=console.error;
@@ -475,12 +476,81 @@ document.addEventListener('click',function(ev){
     ev.preventDefault();
   }
 },true);
+window.addEventListener('message',function(ev){
+  if(!ev.data||ev.data.type!=='vortex-preview-audit-request')return;
+  setTimeout(function(){
+    var brokenLinks=[];
+    var brokenImages=[];
+    var testedButtons=0;
+    var testedLinks=0;
+    var imgs=document.querySelectorAll('img');
+    for(var i=0;i<imgs.length;i++){
+      var img=imgs[i];
+      if(img.complete&&img.naturalWidth===0){
+        brokenImages.push(img.getAttribute('alt')||img.getAttribute('src')||'Imagem quebrada');
+      }
+    }
+    var clickables=Array.prototype.slice.call(document.querySelectorAll('a[href], button')).slice(0,40);
+    for(var j=0;j<clickables.length;j++){
+      var el=clickables[j];
+      var rect=el.getBoundingClientRect();
+      if(rect.width===0||rect.height===0)continue;
+      if(el.tagName==='A'){
+        var href=(el.getAttribute('href')||'').trim();
+        if(!href||href==='#'){
+          brokenLinks.push('Link vazio ou apenas "#" em: '+(el.textContent||'').trim().slice(0,40));
+          continue;
+        }
+        if(/^javascript:/i.test(href)){
+          brokenLinks.push('Link javascript: inválido');
+          continue;
+        }
+        if(href.charAt(0)==='#'){
+          var tid=href.slice(1);
+          var target=document.getElementById(tid)||document.querySelector('[name="'+tid.replace(/"/g,'')+'"]');
+          if(!target){
+            brokenLinks.push('Âncora sem destino: '+href);
+          }else{
+            el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+          }
+          testedLinks++;
+        }else{
+          testedLinks++;
+        }
+      }else if(el.tagName==='BUTTON'){
+        var bType=(el.getAttribute('type')||'button').toLowerCase();
+        if(bType==='submit'||el.disabled)continue;
+        try{
+          el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+          testedButtons++;
+        }catch(err){
+          send('Botão lançou erro: '+(err&&err.message||String(err)));
+        }
+      }
+    }
+    var rootEl=document.getElementById('root')||document.body;
+    var whiteScreen=!rootEl||rootEl.innerHTML.trim().length===0||((document.body.innerText||'').trim().length<8&&document.body.getBoundingClientRect().height<40);
+    var overflow=document.documentElement.scrollWidth>window.innerWidth+8;
+    try{
+      parent.postMessage({
+        type:'vortex-preview-audit-result',
+        testedButtons:testedButtons,
+        testedLinks:testedLinks,
+        brokenLinks:brokenLinks.slice(0,20),
+        brokenImages:brokenImages.slice(0,15),
+        consoleErrors:recordedErrors.slice(0,15),
+        overflow:overflow,
+        whiteScreen:whiteScreen
+      },'*');
+    }catch(_){}
+  },120);
+});
 }catch(_){}})();</script>`;
 
 /**
  * Bundles a virtual/static project into a self-contained, isolated HTML string
  * ready for `<iframe sandbox="allow-scripts allow-forms allow-modals" srcDoc={...}>`.
- * Also validates missing local references and incomplete skeleton markers.
+ * Also validates missing local references, uncompiled TSX/Vite entries, and incomplete skeleton markers.
  */
 export function buildIsolatedPreviewBundle(files: Record<string, string>): {
   ok: boolean;
@@ -488,6 +558,7 @@ export function buildIsolatedPreviewBundle(files: Record<string, string>): {
   errors: string[];
   warnings: string[];
   errorSummaryPt?: string;
+  requiresDesktopBuild?: boolean;
 } {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -504,7 +575,8 @@ export function buildIsolatedPreviewBundle(files: Record<string, string>): {
   }
 
   let entryKey = '';
-  if (fileMap.has('index.html')) entryKey = 'index.html';
+  if (fileMap.has('dist/index.html')) entryKey = 'dist/index.html';
+  else if (fileMap.has('index.html')) entryKey = 'index.html';
   else if (fileMap.has('public/index.html')) entryKey = 'public/index.html';
   else {
     for (const k of fileMap.keys()) {
@@ -518,17 +590,35 @@ export function buildIsolatedPreviewBundle(files: Record<string, string>): {
   if (!entryKey) {
     const hasReactOrTsx = Array.from(fileMap.keys()).some((k) => /\.(tsx|jsx|ts)$/.test(k));
     const msg = hasReactOrTsx
-      ? 'Este projeto usa arquivos TypeScript/React sem um index.html compilado. Na versão desktop (.exe), o Vortex compila o projeto automaticamente.'
+      ? 'Este projeto usa React + Vite + TypeScript (.tsx) e precisa ser compilado. No aplicativo desktop (.exe), o Vortex roda npm install e vite build automaticamente; no navegador, baixe o ZIP e rode npm install && npm run dev.'
       : 'Não foi encontrado um arquivo index.html para visualizar o site.';
     return {
       ok: false,
       errors: [msg],
       warnings,
       errorSummaryPt: msg,
+      requiresDesktopBuild: hasReactOrTsx,
     };
   }
 
   let html = fileMap.get(entryKey) || '';
+
+  // Detect uncompiled Vite/React entry script before rendering a blank white iframe
+  const hasUncompiledTsxScript =
+    /<script\b[^>]*src\s*=\s*["'][^"']+\.(?:tsx|jsx|ts)(?:\?[^"']*)?["'][^>]*>/i.test(html);
+  const hasUncompiledTailwindImport =
+    /@import\s+["']tailwindcss["']/i.test(fileMap.get('src/index.css') || '');
+  if (entryKey !== 'dist/index.html' && (hasUncompiledTsxScript || (hasUncompiledTailwindImport && fileMap.has('package.json')))) {
+    const msg =
+      'Este projeto usa Vite + React + Tailwind + TypeScript e ainda não tem um build compilado (dist/index.html). No aplicativo desktop (.exe), clique em Visualizar para rodar npm install e vite build com capturas de tela e teste de botões. Na versão web, clique em "Baixar código (ZIP)" e execute npm install && npm run dev.';
+    return {
+      ok: false,
+      errors: [msg],
+      warnings,
+      errorSummaryPt: msg,
+      requiresDesktopBuild: true,
+    };
+  }
 
   // Warn/flag unfinished skeleton markers
   for (const [k, content] of fileMap.entries()) {
@@ -580,7 +670,7 @@ export function buildIsolatedPreviewBundle(files: Record<string, string>): {
     }
   );
 
-  // Inject strict CSP + safe error bridge inside <head> (or wrap fragment)
+  // Inject strict CSP + safe error & audit bridge inside <head> (or wrap fragment)
   if (/<head\b[^>]*>/i.test(html)) {
     html = html.replace(
       /<head\b[^>]*>/i,
@@ -603,5 +693,6 @@ export function buildIsolatedPreviewBundle(files: Record<string, string>): {
     errorSummaryPt: errors.length > 0 ? formatCompileErrorPt(errors[0]) : undefined,
   };
 }
+
 
 

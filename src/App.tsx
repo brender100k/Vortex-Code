@@ -40,9 +40,11 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
+  Undo2,
   Volume2,
   X,
 } from 'lucide-react';
@@ -76,8 +78,11 @@ import {
   createSpeechRecognizer,
   isDesktopElectron,
   speakText,
+  startAudioRecording,
   stopSpeaking,
+  transcribeAudioBlob,
   unlockAudioOutput,
+  type RecordedAudioSession,
 } from './lib/speech';
 import type { LiveToolCallItem } from './lib/liveVoice';
 import {
@@ -91,6 +96,7 @@ import {
   type ApiKeyRecord,
   type AttachmentPayload,
   type ChatMessage,
+  type ChatProviderId,
   type Conversation,
   type DesktopExecutorActionType,
   type DevCompileResult,
@@ -103,22 +109,28 @@ import {
   type DevRunPlan,
   type DevRunState,
   type DevRuntimeKind,
+  type FloatingVoiceStatus,
   type MusicControlAction,
   type MusicPlatform,
+  type MusicPlatformPreference,
   type MusicState,
   type PermissionRule,
   type ProviderModelItem,
   type ProviderVoiceItem,
+  type RecentTrackEntry,
   type SystemConfig,
   type UserProfile,
   type VortexAction,
   type WorkspaceMode,
 } from './types/vortex';
 import {
+  detectMusicPlatformOverride,
+  detectStandalonePlatformReply,
   extractMusicSuggestionFromText,
   formatMusicControlReply,
   formatTimingsSummary,
   isSimpleActionPrompt,
+  MUSIC_PLATFORM_LABELS,
   parseInstantMusicCommand,
 } from './lib/musicCommands';
 import {
@@ -136,14 +148,22 @@ import {
   downloadVirtualProjectZip,
   normalizeSafeRelativePath,
   parseDevFileBlocks,
-  pickStrongestModelForDev,
   stripCodeBlocksForDevChat,
 } from './lib/devFiles';
+import {
+  isAllowedDevModel,
+  isRateLimitOrQuotaError,
+  loadDevModelSelection,
+  saveDevModelSelection,
+  type DevModelSelection,
+} from './lib/devModels';
+import { getDevTemplateFiles, type DevTemplateId } from './lib/devTemplates';
 import { ActionHistoryModal } from './components/ActionHistoryModal';
 import { AudioRecorderBar } from './components/AudioRecorderBar';
 import { AuthScreen, VortexLogoMark } from './components/AuthScreen';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { CreateProjectModal } from './components/CreateProjectModal';
+import { DevModelSelector } from './components/DevModelSelector';
 import { DevPreviewModal } from './components/DevPreviewModal';
 import { DevProjectPanel } from './components/DevProjectPanel';
 import {
@@ -154,7 +174,9 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FloatingPanel } from './components/FloatingPanel';
 import { MessageContent } from './components/MessageContent';
+import { openExternalHttps } from './lib/officialLinks';
 import { PermissionModal } from './components/PermissionModal';
+import { QuickApiKeyModal } from './components/QuickApiKeyModal';
 import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { VoiceCallModal } from './components/VoiceCallModal';
@@ -223,16 +245,49 @@ function VortexWorkspace() {
   const [extensionConnected, setExtensionConnected] = useState(false);
   const [extensionConnectedVersion, setExtensionConnectedVersion] = useState<string>('');
   const [extensionNeedsReload, setExtensionNeedsReload] = useState(false);
-  const [preferredMusicPlatform, setPreferredMusicPlatform] = useState<MusicPlatform>(() => {
+  const [preferredMusicPlatform, setPreferredMusicPlatform] = useState<MusicPlatformPreference>(
+    () => {
+      try {
+        const saved = window.localStorage.getItem('vortex_preferred_music_platform');
+        if (
+          saved === 'ask' ||
+          saved === 'spotify' ||
+          saved === 'youtube' ||
+          saved === 'youtube_music' ||
+          saved === 'deezer' ||
+          saved === 'soundcloud'
+        ) {
+          return saved;
+        }
+        return 'ask';
+      } catch {
+        return 'ask';
+      }
+    }
+  );
+  const [activeMusicPlatform, setActiveMusicPlatform] = useState<MusicPlatform | null>(null);
+  const [recentTracks, setRecentTracks] = useState<RecentTrackEntry[]>(() => {
     try {
-      const saved = window.localStorage.getItem('vortex_preferred_music_platform');
-      return saved === 'youtube' ? 'youtube' : 'spotify';
+      const raw = window.localStorage.getItem('vortex_recent_tracks_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
     } catch {
-      return 'spotify';
+      return [];
     }
   });
   const [currentMusicState, setCurrentMusicState] = useState<MusicState | null>(null);
   const [musicStatusLabel, setMusicStatusLabel] = useState<'' | 'Procurando...' | 'Tocando'>('');
+  const [bgVoiceStatus, setBgVoiceStatus] = useState<FloatingVoiceStatus>('idle');
+  const [bgVoiceLevel, setBgVoiceLevel] = useState(0);
+  const [bgVoiceNote, setBgVoiceNote] = useState('');
+  const [spotifyStatus, setSpotifyStatus] = useState<{
+    configured: boolean;
+    connected: boolean;
+    displayName: string;
+    product: string;
+  }>({ configured: false, connected: false, displayName: '', product: '' });
+  const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [language, setLanguage] = useState<AppLanguage>(() => getSavedLanguage());
   const t = getTranslations(language);
   const [activeModelRuntime, setActiveModelRuntime] = useState<string>('');
@@ -255,6 +310,39 @@ function VortexWorkspace() {
   const [actionHistory, setActionHistory] = useState<ActionHistoryEntry[]>([]);
   const [runningActionId, setRunningActionId] = useState<string | null>(null);
   const [actionLiveProgress, setActionLiveProgress] = useState<ActionLiveProgress | null>(null);
+  const [devModelSelection, setDevModelSelection] = useState<DevModelSelection>(() =>
+    loadDevModelSelection()
+  );
+  const [devReadOnlySession, setDevReadOnlySession] = useState(false);
+  const devReadOnlySessionRef = useRef(false);
+  const [quickKeyPrompt, setQuickKeyPrompt] = useState<{
+    open: boolean;
+    provider: ChatProviderId;
+    modelId?: string;
+    modelName?: string;
+    hasVision?: boolean;
+    resumePrompt?: string;
+  } | null>(null);
+  const [devRateLimitState, setDevRateLimitState] = useState<{
+    provider: ChatProviderId;
+    model: string;
+    prompt: string;
+    partialOutput: string;
+    remainingSec: number;
+    error: string;
+  } | null>(null);
+  const [devSavedProgress, setDevSavedProgress] = useState<{
+    convId: string;
+    lastPrompt: string;
+    completedStages: string[];
+    pendingStage: string;
+    updatedAt: string;
+  } | null>(null);
+  const devLastErrorSigRef = useRef('');
+  const devSameErrorCountRef = useRef(0);
+  const devContinueCountRef = useRef(0);
+  const devAccumulatedRawRef = useRef('');
+  const devRateLimitTimerRef = useRef<number | null>(null);
 
   // Chat / Dev tabs, + menu, conversation menu, and Dev project workspace
   const [activeTab, setActiveTab] = useState<WorkspaceMode>('chat');
@@ -272,6 +360,7 @@ function VortexWorkspace() {
   const [devViewMode, setDevViewMode] = useState<'diff' | 'code'>('diff');
   const [devLatestChanges, setDevLatestChanges] = useState<Record<string, DevFileChange>>({});
   const [devPanelOpen, setDevPanelOpen] = useState(false);
+  const [devUndoCount, setDevUndoCount] = useState(0);
   const [devZipLoading, setDevZipLoading] = useState(false);
   const [devPreviewOpen, setDevPreviewOpen] = useState(false);
   const [devPreviewHtml, setDevPreviewHtml] = useState('');
@@ -325,6 +414,7 @@ function VortexWorkspace() {
   const activeTabRef = useRef<WorkspaceMode>('chat');
   const devProjectRef = useRef<DevProjectInfo | null>(null);
   const devProjectsByConvRef = useRef<Record<string, DevProjectInfo>>({});
+  const devUndoStackByConvRef = useRef<Record<string, DevFileChange[][]>>({});
   const webVirtualFilesRef = useRef<Record<string, string>>({});
   const lastTabConvIdRef = useRef<{ chat: string | null; dev: string | null }>({
     chat: null,
@@ -349,9 +439,17 @@ function VortexWorkspace() {
     entryFile: '',
     autoFixSent: false,
   });
-  const sendMessageCoreRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const sendMessageCoreRef = useRef<
+    ((text: string, options?: { voiceMode?: boolean; backgroundVoice?: boolean }) => Promise<void>) | null
+  >(null);
   const devRefreshFilesRef = useRef<(() => Promise<void>) | null>(null);
   const devAutoFixAttemptRef = useRef(0);
+  const activeMusicPlatformRef = useRef<MusicPlatform | null>(null);
+  const recentTracksRef = useRef<RecentTrackEntry[]>(recentTracks);
+  const pendingMusicPlatformQuestionRef = useRef<{ query: string } | null>(null);
+  const bgRecRef = useRef<RecordedAudioSession | null>(null);
+  const bgVoiceStatusRef = useRef<FloatingVoiceStatus>('idle');
+  const bgVoiceCancelledRef = useRef(false);
 
   const resetDevWorkspaceUi = useCallback(() => {
     setDevProject(null);
@@ -368,6 +466,7 @@ function VortexWorkspace() {
     setDevPreviewUnknownPackages([]);
     setDevPreviewDesktopShot('');
     setDevPreviewMobileShot('');
+    setDevUndoCount(0);
   }, []);
 
   const cancelActiveWorkspaceSession = useCallback(() => {
@@ -376,7 +475,16 @@ function VortexWorkspace() {
       window.clearTimeout(autoFixTimerRef.current);
       autoFixTimerRef.current = null;
     }
+    if (devRateLimitTimerRef.current !== null) {
+      window.clearInterval(devRateLimitTimerRef.current);
+      devRateLimitTimerRef.current = null;
+    }
+    setDevRateLimitState(null);
     devAutoFixAttemptRef.current = 0;
+    devLastErrorSigRef.current = '';
+    devSameErrorCountRef.current = 0;
+    devContinueCountRef.current = 0;
+    devAccumulatedRawRef.current = '';
     if (streamAbortRef.current) {
       try {
         streamAbortRef.current.abort();
@@ -412,6 +520,7 @@ function VortexWorkspace() {
       setDevPreviewMobileShot('');
 
       const cached = devProjectsByConvRef.current[conv.id];
+      setDevUndoCount((devUndoStackByConvRef.current[conv.id] || []).length);
       if (cached) {
         setDevProject(cached);
         devProjectRef.current = cached;
@@ -479,12 +588,117 @@ function VortexWorkspace() {
     currentMusicStateRef.current = currentMusicState;
   }, [currentMusicState]);
 
+  useEffect(() => {
+    activeMusicPlatformRef.current = activeMusicPlatform;
+  }, [activeMusicPlatform]);
+
+  useEffect(() => {
+    recentTracksRef.current = recentTracks;
+    try {
+      window.localStorage.setItem('vortex_recent_tracks_v1', JSON.stringify(recentTracks.slice(0, 20)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [recentTracks]);
+
+  useEffect(() => {
+    bgVoiceStatusRef.current = bgVoiceStatus;
+  }, [bgVoiceStatus]);
+
+  const recordRecentTrack = useCallback((entry: Omit<RecentTrackEntry, 'playedAt'>) => {
+    const cleanTitle = String(entry.title || '').trim();
+    if (!cleanTitle) return;
+    const norm = cleanTitle.toLowerCase();
+    setRecentTracks((prev) => {
+      const next = [
+        { ...entry, title: cleanTitle, playedAt: Date.now() },
+        ...prev.filter((item) => item.title.toLowerCase() !== norm),
+      ].slice(0, 20);
+      recentTracksRef.current = next;
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!devRateLimitState) return;
+    if (devRateLimitState.remainingSec <= 0) {
+      const retryPrompt = devRateLimitState.prompt;
+      const partial = devRateLimitState.partialOutput;
+      setDevRateLimitState(null);
+      if (activeTabRef.current === 'dev' && retryPrompt) {
+        devAccumulatedRawRef.current = partial;
+        void sendMessageCoreRef.current?.(retryPrompt);
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDevRateLimitState((prev) =>
+        prev ? { ...prev, remainingSec: Math.max(0, prev.remainingSec - 1) } : null
+      );
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [devRateLimitState]);
+
+  useEffect(() => {
+    if (activeTab !== 'dev' || !activeConvId) {
+      setDevSavedProgress(null);
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`vortex_dev_progress_v1_${activeConvId}`);
+      if (!raw) {
+        setDevSavedProgress(null);
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        convId: string;
+        lastPrompt: string;
+        completedStages: string[];
+        pendingStage: string;
+        updatedAt: string;
+      };
+      if (parsed && parsed.pendingStage) {
+        setDevSavedProgress(parsed);
+      } else {
+        setDevSavedProgress(null);
+      }
+    } catch {
+      setDevSavedProgress(null);
+    }
+  }, [activeTab, activeConvId]);
+
+  const persistDevStageProgress = useCallback(
+    (
+      convId: string,
+      data: { lastPrompt: string; completedStages: string[]; pendingStage: string } | null
+    ) => {
+      const key = `vortex_dev_progress_v1_${convId}`;
+      try {
+        if (!data || !data.pendingStage) {
+          window.localStorage.removeItem(key);
+          if (activeConvIdRef.current === convId) setDevSavedProgress(null);
+          return;
+        }
+        const record = {
+          convId,
+          ...data,
+          updatedAt: new Date().toISOString(),
+        };
+        window.localStorage.setItem(key, JSON.stringify(record));
+        if (activeConvIdRef.current === convId) setDevSavedProgress(record);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    []
+  );
+
   const handleChangeLanguage = useCallback((nextLang: AppLanguage) => {
     setLanguage(nextLang);
     saveLanguage(nextLang);
   }, []);
 
-  const handleChangePreferredMusicPlatform = useCallback((platform: MusicPlatform) => {
+  const handleChangePreferredMusicPlatform = useCallback((platform: MusicPlatformPreference) => {
     setPreferredMusicPlatform(platform);
     try {
       window.localStorage.setItem('vortex_preferred_music_platform', platform);
@@ -566,8 +780,119 @@ function VortexWorkspace() {
     }, 4000);
   }, []);
 
+  const refreshSpotifyStatus = useCallback(async () => {
+    try {
+      const desktop = window.vortexDesktop;
+      if (desktop?.isDesktop && desktop.spotifyStatus) {
+        const st = await desktop.spotifyStatus();
+        setSpotifyStatus({
+          configured: Boolean(st.configured),
+          connected: Boolean(st.connected),
+          displayName: st.displayName || '',
+          product: st.product || '',
+        });
+        return;
+      }
+      const res = await fetch('/api/spotify/status', { credentials: 'include' });
+      if (res.ok) {
+        const st = (await res.json()) as {
+          configured?: boolean;
+          connected?: boolean;
+          displayName?: string;
+          product?: string;
+        };
+        setSpotifyStatus({
+          configured: Boolean(st.configured),
+          connected: Boolean(st.connected),
+          displayName: st.displayName || '',
+          product: st.product || '',
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
+    if (!user) return;
+    void refreshSpotifyStatus();
+    const onMsg = (evt: MessageEvent) => {
+      if (evt.origin !== window.location.origin) return;
+      if (evt.data && evt.data.type === 'OAUTH_AUTH_SUCCESS' && evt.data.provider === 'spotify') {
+        void refreshSpotifyStatus();
+        showToast('Spotify conectado com sucesso.');
+      }
+    };
+    window.addEventListener('message', onMsg);
+    const desktopUnsub = window.vortexDesktop?.onSpotifyAuthChange?.((st) => {
+      setSpotifyStatus((prev) => ({
+        ...prev,
+        connected: Boolean(st.connected),
+        displayName: st.displayName || prev.displayName || '',
+        product: st.product || prev.product || '',
+      }));
+      if (st.connected) {
+        showToast('Spotify conectado com sucesso.');
+      }
+    });
+    return () => {
+      window.removeEventListener('message', onMsg);
+      desktopUnsub?.();
+    };
+  }, [refreshSpotifyStatus, showToast, user]);
+
+  const handleSpotifyLogin = useCallback(async () => {
+    setSpotifyBusy(true);
+    try {
+      const desktop = window.vortexDesktop;
+      if (desktop?.isDesktop && desktop.spotifyLogin) {
+        const res = await desktop.spotifyLogin();
+        if (!res.ok) {
+          showToast(res.error || 'Não foi possível iniciar o login do Spotify.', 'error');
+        } else {
+          showToast('Autorize o Spotify no navegador padrão e volte para o app.');
+        }
+        return;
+      }
+      const r = await fetch('/api/spotify/auth/url', { credentials: 'include' });
+      const data = (await r.json()) as { url?: string; error?: string };
+      if (!r.ok || !data.url) {
+        showToast(data.error || 'Spotify OAuth não configurado no servidor.', 'error');
+        return;
+      }
+      const popup = window.open(data.url, 'vortex_spotify_oauth', 'width=520,height=720');
+      if (!popup) {
+        showToast('Permita pop-ups para concluir o login no Spotify.', 'error');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao conectar Spotify.', 'error');
+    } finally {
+      setSpotifyBusy(false);
+    }
+  }, [showToast]);
+
+  const handleSpotifyLogout = useCallback(async () => {
+    setSpotifyBusy(true);
+    try {
+      const desktop = window.vortexDesktop;
+      if (desktop?.isDesktop && desktop.spotifyLogout) {
+        await desktop.spotifyLogout();
+      } else {
+        await fetch('/api/spotify/logout', { method: 'POST', credentials: 'include' });
+      }
+      await refreshSpotifyStatus();
+      showToast('Spotify desconectado.');
+    } finally {
+      setSpotifyBusy(false);
+    }
+  }, [refreshSpotifyStatus, showToast]);
+
+  useEffect(() => {
+    const fallbackTimer = window.setTimeout(() => {
+      setAuthReady(true);
+    }, 6000);
     const unsub = onAuthStateChanged(auth, (nextUser) => {
+      window.clearTimeout(fallbackTimer);
       if (nextUser && !nextUser.emailVerified) {
         // Never allow unverified accounts into the workspace or floating panel
         setUser(null);
@@ -580,7 +905,10 @@ function VortexWorkspace() {
       setUser(nextUser);
       setAuthReady(true);
     });
-    return unsub;
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -833,8 +1161,11 @@ function VortexWorkspace() {
     desktop.syncFloatingState({
       hasVision: profile.activeModelHasVision,
       liveScreenActive,
+      status: bgVoiceStatus,
+      audioLevel: bgVoiceLevel,
+      note: bgVoiceNote,
     });
-  }, [liveScreenActive, profile.activeModelHasVision, user]);
+  }, [bgVoiceLevel, bgVoiceNote, bgVoiceStatus, liveScreenActive, profile.activeModelHasVision, user]);
 
   useEffect(() => {
     if (!user || !activeConvId) {
@@ -942,15 +1273,30 @@ function VortexWorkspace() {
       items: Array<ProviderModelItem | ProviderVoiceItem>
     ) => {
       if (!user) return;
+      if (window.vortexDesktop?.isDesktop && window.vortexDesktop.saveProviderKey) {
+        const enc = await window.vortexDesktop.saveProviderKey({
+          providerId: providerId === 'gemini_voice' ? 'free_gemini' : providerId,
+          apiKey,
+          items,
+        });
+        if (!enc.ok) {
+          showToast(enc.error || 'Erro ao salvar chave criptografada no sistema.', 'error');
+        }
+      }
       const saved = await saveApiKeyRecord(user.uid, providerId, apiKey, items);
       setApiKeys((prev) => ({ ...prev, [providerId]: saved }));
     },
-    [user]
+    [showToast, user]
   );
 
   const handleRemoveApiKey = useCallback(
     async (providerId: ApiKeyProviderId) => {
       if (!user) return;
+      if (window.vortexDesktop?.isDesktop && window.vortexDesktop.removeProviderKey) {
+        await window.vortexDesktop.removeProviderKey(
+          providerId === 'gemini_voice' ? 'free_gemini' : providerId
+        );
+      }
       await removeApiKeyRecord(user.uid, providerId);
       setApiKeys((prev) => {
         const next = { ...prev };
@@ -1041,11 +1387,20 @@ function VortexWorkspace() {
       };
     }
     if (action.type === 'run_command' || action.type === 'powershell') {
+      const defaultCwd =
+        activeTabRef.current === 'dev' && devProjectRef.current?.path
+          ? devProjectRef.current.path
+          : undefined;
       return {
         ...action,
         type: 'run_command',
         title: action.title || 'Executar comando PowerShell',
         payload: action.payload.trim(),
+        ...(action.cwd || defaultCwd ? { cwd: action.cwd || defaultCwd } : {}),
+        ...(action.reason ? { reason: action.reason } : {}),
+        ...(action.source ? { source: action.source } : {}),
+        ...(action.sizeBytes ? { sizeBytes: action.sizeBytes } : {}),
+        ...(action.signatureStatus ? { signatureStatus: action.signatureStatus } : {}),
       };
     }
     if (action.type === 'alarm_create' || action.type === 'alarm_list' || action.type === 'alarm_delete') {
@@ -1172,10 +1527,13 @@ function VortexWorkspace() {
       let finalText = '';
       let retryAction: VortexAction | null = null;
       try {
+        const isDevFeedback = activeTabRef.current === 'dev';
+        const fbProvider = isDevFeedback ? devModelSelection.provider : profile.activeProvider;
+        const fbModel = isDevFeedback ? devModelSelection.model : profile.activeModel;
         const activeKey =
-          profile.activeProvider === 'free_gemini'
+          fbProvider === 'free_gemini'
             ? apiKeys.gemini_voice?.apiKey || ''
-            : apiKeys[profile.activeProvider as ApiKeyProviderId]?.apiKey || '';
+            : apiKeys[fbProvider as ApiKeyProviderId]?.apiKey || '';
 
         const recent = messagesRef.current
           .filter((m) => !m.streaming)
@@ -1187,10 +1545,11 @@ function VortexWorkspace() {
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
-            provider: profile.activeProvider,
-            model: profile.activeModel,
+            provider: fbProvider,
+            model: fbModel,
             apiKey: activeKey,
             voiceMode: false,
+            devMode: isDevFeedback,
             isActionFeedback: true,
             allowRetryAction: Boolean(retryOptions?.allowRetryAction),
             installRetryAttempt: retryOptions?.attempt || 0,
@@ -1303,6 +1662,8 @@ function VortexWorkspace() {
     },
     [
       apiKeys,
+      devModelSelection.model,
+      devModelSelection.provider,
       normalizeExecutorActionClient,
       profile.activeModel,
       profile.activeProvider,
@@ -1316,7 +1677,12 @@ function VortexWorkspace() {
       convId: string,
       messageId: string,
       action: VortexAction & { type: DesktopExecutorActionType },
-      options: { confirmationId?: string; confirmed?: boolean; sourceMeta?: ActionSourceMeta }
+      options: {
+        confirmationId?: string;
+        confirmed?: boolean;
+        sessionReadOnlyApproved?: boolean;
+        sourceMeta?: ActionSourceMeta;
+      }
     ) => {
       if (!user) return;
       const desktop = window.vortexDesktop;
@@ -1361,6 +1727,7 @@ function VortexWorkspace() {
           elapsedMs: 0,
           status: 'running',
           requiresUac: Boolean(action.requiresUac || action.safety?.needsUac),
+          cwd: action.cwd,
         });
       }
 
@@ -1369,6 +1736,7 @@ function VortexWorkspace() {
           action,
           confirmationId: options.confirmationId,
           confirmed: options.confirmed,
+          sessionReadOnlyApproved: options.sessionReadOnlyApproved,
           sourceMeta: options.sourceMeta,
         });
 
@@ -1463,7 +1831,19 @@ function VortexWorkspace() {
       autoFixTimerRef.current = null;
       didStop = true;
     }
+    if (devRateLimitTimerRef.current !== null) {
+      window.clearInterval(devRateLimitTimerRef.current);
+      devRateLimitTimerRef.current = null;
+      didStop = true;
+    }
+    if (devRateLimitState) {
+      setDevRateLimitState(null);
+      didStop = true;
+    }
     devAutoFixAttemptRef.current = 0;
+    devLastErrorSigRef.current = '';
+    devSameErrorCountRef.current = 0;
+    devContinueCountRef.current = 0;
     if (streamAbortRef.current) {
       streamAbortRef.current.abort();
       streamAbortRef.current = null;
@@ -1489,7 +1869,7 @@ function VortexWorkspace() {
     if (didStop) {
       showToast('Execução interrompida, senhor.');
     }
-  }, [runningActionId, devRunState.status, showToast]);
+  }, [runningActionId, devRunState.status, devRateLimitState, showToast]);
 
   const handleStopSingleAction = useCallback(
     async (actionId: string) => {
@@ -1524,13 +1904,13 @@ function VortexWorkspace() {
     ) => {
       if (!user) return;
       const isMusicAct =
+        action.type === 'play_music' ||
         action.type === 'spotify_play' ||
         action.type === 'youtube_play' ||
+        action.type === 'youtube_music_play' ||
+        action.type === 'deezer_play' ||
+        action.type === 'soundcloud_play' ||
         action.type === 'music_control';
-      const effectiveAction: VortexAction =
-        action.type === 'spotify_play' && preferredMusicPlatform === 'youtube'
-          ? { ...action, type: 'youtube_play' }
-          : action;
 
       if (isMusicAct) {
         setMusicStatusLabel('Procurando...');
@@ -1541,12 +1921,19 @@ function VortexWorkspace() {
       }
 
       const t0 = Date.now();
-      const result = await executeVortexAction(effectiveAction);
+      const result = await executeVortexAction(action, {
+        excludeTracks: recentTracksRef.current.map((r) => r.title),
+        preferredPlatform: preferredMusicPlatform,
+        activePlatform: activeMusicPlatformRef.current,
+      });
       const elapsedMs = Date.now() - t0;
 
       if (isMusicAct) {
         if (result.ok && result.playing) {
           setMusicStatusLabel('Tocando');
+          if (result.source && result.source !== 'none') {
+            setActiveMusicPlatform(result.source);
+          }
           if (result.title) {
             setCurrentMusicState({
               title: result.title,
@@ -1555,17 +1942,19 @@ function VortexWorkspace() {
               playing: true,
               updatedAt: Date.now(),
             });
+            recordRecentTrack({
+              title: result.title,
+              artist: result.artist,
+              source: result.source || 'none',
+              query: action.payload,
+            });
           }
-        } else if (result.playing === false) {
-          setMusicStatusLabel('');
-        } else if (!result.ok) {
+        } else if (result.playing === false || !result.ok) {
           setMusicStatusLabel('');
         }
       }
 
-      if (result.ok && result.fallbackFrom === 'spotify' && result.source === 'youtube') {
-        showToast('Spotify indisponível — tocando no YouTube na mesma aba.');
-      } else if (
+      if (
         !result.ok &&
         isMusicAct &&
         /extens[aã]o|conectad/i.test(result.summary)
@@ -1579,7 +1968,6 @@ function VortexWorkspace() {
         prev.map((m) => (m.id === messageId ? { ...m, actionStatus: finalStatus } : m))
       );
 
-      // Single model call for simple music actions (#34): show concise factual result directly!
       if (isMusicAct) {
         const timingLog = [...formatTimingsSummary(result.timings), `Total ação: ${elapsedMs}ms`];
         const saved = await appendMessage(user.uid, convId, {
@@ -1592,7 +1980,7 @@ function VortexWorkspace() {
         await sendActionFeedbackToAi(
           convId,
           {
-            action: effectiveAction,
+            action,
             statusLabel: result.ok ? 'sucesso' : 'erro',
             ok: result.ok,
             output: result.ok ? result.summary : '',
@@ -1604,15 +1992,15 @@ function VortexWorkspace() {
       }
 
       if (statusTag === 'allowed_always') {
-        showToast(`"${effectiveAction.title}" salvo como Permitir para sempre.`);
+        showToast(`"${action.title}" salvo como Permitir para sempre.`);
       }
       return result;
     },
-    [preferredMusicPlatform, sendActionFeedbackToAi, showToast, user]
+    [preferredMusicPlatform, recordRecentTrack, sendActionFeedbackToAi, showToast, user]
   );
 
   const handlePermissionDecision = useCallback(
-    async (decision: 'always' | 'once' | 'deny', reason?: string) => {
+    async (decision: 'always' | 'once' | 'session_read' | 'deny', reason?: string) => {
       if (!pendingPermission || !user) return;
       const { action, convId, messageId, confirmationId, sourceMeta } = pendingPermission;
       setPendingPermission(null);
@@ -1649,9 +2037,22 @@ function VortexWorkspace() {
           normalized.type === 'shutdown' ||
           normalized.type === 'restart')
       ) {
+        const enableReadOnlySession =
+          decision === 'session_read' &&
+          normalized.type === 'run_command' &&
+          Boolean(action.safety?.isReadOnly) &&
+          !action.safety?.requiresAlwaysConfirm &&
+          !action.safety?.needsUac;
+        if (enableReadOnlySession && activeTabRef.current === 'dev' && window.vortexDesktop?.isDesktop) {
+          devReadOnlySessionRef.current = true;
+          setDevReadOnlySession(true);
+          void window.vortexDesktop.devSetReadOnlySession?.(true);
+          showToast('Leitura segura liberada apenas nesta sessão da aba Dev.');
+        }
         await runExecutorDesktopAction(convId, messageId, normalized, {
           confirmationId,
           confirmed: true,
+          sessionReadOnlyApproved: enableReadOnlySession,
           sourceMeta,
         });
         return;
@@ -1685,11 +2086,12 @@ function VortexWorkspace() {
   );
 
   const sendMessageCore = useCallback(
-    async (rawText: string, options?: { voiceMode?: boolean }) => {
+    async (rawText: string, options?: { voiceMode?: boolean; backgroundVoice?: boolean }) => {
       if (!user || sendingRef.current) return;
       const isVoiceMode = Boolean(options?.voiceMode);
+      const isBackgroundVoice = Boolean(options?.backgroundVoice);
       const text = rawText.trim();
-      const uploadedAttachment = isVoiceMode ? null : attachment;
+      const uploadedAttachment = isVoiceMode || isBackgroundVoice ? null : attachment;
       let currentAttachment = uploadedAttachment;
       const hasUploadedFile = Boolean(uploadedAttachment);
 
@@ -1699,14 +2101,14 @@ function VortexWorkspace() {
 
       // Lock synchronously BEFORE any await to prevent double-submit / double API calls!
       const requestSessionId = workspaceSessionRef.current;
-      const requestTab = activeTabRef.current;
+      const requestTab = isBackgroundVoice ? 'chat' : activeTabRef.current;
       const isStaleSession = () => requestSessionId !== workspaceSessionRef.current;
 
       sendingRef.current = true;
       setSending(true);
       const abortController = new AbortController();
       streamAbortRef.current = abortController;
-      if (!isVoiceMode) {
+      if (!isVoiceMode && !isBackgroundVoice) {
         setInput('');
         setAttachment(null);
       }
@@ -1715,6 +2117,11 @@ function VortexWorkspace() {
       if (isVoiceMode) {
         setLastSpokenReply('');
         setVoiceCallError('');
+      }
+      if (isBackgroundVoice) {
+        setBgVoiceStatus('thinking');
+        setBgVoiceNote(t.fpThinking);
+        setBgVoiceLevel(0.35);
       }
 
       const tempUserId = `user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1751,13 +2158,27 @@ function VortexWorkspace() {
         const userText =
           text || `Analise o anexo "${currentAttachment?.name || 'arquivo'}", senhor.`;
 
-        const isDevMode = requestTab === 'dev' && !isVoiceMode;
+        const isDevMode = requestTab === 'dev' && !isVoiceMode && !isBackgroundVoice;
 
-        // ZERO-LLM fast path (#32): pause, resume, next, prev, volume, mute, repeat, restart, now_playing, "essa aí"
+        // If user just replied with a platform after we asked "which platform?"
+        const standalonePlat = !isDevMode ? detectStandalonePlatformReply(userText) : undefined;
+        const pendingMusic = pendingMusicPlatformQuestionRef.current;
+        if (standalonePlat) {
+          setActiveMusicPlatform(standalonePlat);
+        }
         const instantCmd =
-          !isDevMode && !currentAttachment && window.vortexDesktop?.isDesktop
-            ? parseInstantMusicCommand(userText, lastMusicSuggestionRef.current)
-            : null;
+          standalonePlat && pendingMusic
+            ? {
+                kind: 'play_suggestion' as const,
+                query: pendingMusic.query,
+                platformOverride: standalonePlat,
+              }
+            : !isDevMode && !currentAttachment && window.vortexDesktop?.isDesktop
+              ? parseInstantMusicCommand(userText, lastMusicSuggestionRef.current)
+              : null;
+        if (standalonePlat && pendingMusic) {
+          pendingMusicPlatformQuestionRef.current = null;
+        }
 
         if (instantCmd) {
           const tFast = Date.now();
@@ -1828,32 +2249,51 @@ function VortexWorkspace() {
             stepLogs = [...formatTimingsSummary(res.timings), `Sem modelo · ${Date.now() - tFast}ms`];
           } else if (instantCmd.kind === 'play_suggestion' && instantCmd.query && window.vortexDesktop?.playMusic) {
             setMusicStatusLabel('Procurando...');
-            const targetPlatform = instantCmd.platformOverride || preferredMusicPlatform;
-            const res = await window.vortexDesktop.playMusic({
-              platform: targetPlatform,
-              query: instantCmd.query,
-              newTab: instantCmd.newTab,
-            });
-            if (res.ok && res.confirmed) {
-              const title = res.title || instantCmd.query;
-              setCurrentMusicState({
-                title,
-                artist: res.artist,
-                source: res.source,
-                playing: true,
-                url: res.url,
-                updatedAt: Date.now(),
-              });
-              setMusicStatusLabel('Tocando');
-              replyText =
-                res.fallbackFrom === 'spotify'
-                  ? `Spotify indisponível (${res.spotifyReason || 'falha'}). Tocando **${title}** no YouTube (mesma aba).`
-                  : `Tocando **${title}** no ${res.source === 'spotify' ? 'Spotify Web' : 'YouTube'}.`;
-            } else {
+            const targetPlatform =
+              instantCmd.platformOverride ||
+              detectMusicPlatformOverride(userText) ||
+              activeMusicPlatformRef.current ||
+              (preferredMusicPlatform !== 'ask' ? preferredMusicPlatform : null);
+            if (!targetPlatform) {
+              pendingMusicPlatformQuestionRef.current = { query: instantCmd.query };
               setMusicStatusLabel('');
-              replyText = res.error || `Não consegui tocar "${instantCmd.query}".`;
+              replyText =
+                'Em qual plataforma deseja ouvir: Spotify, YouTube, YouTube Music, Deezer ou SoundCloud?';
+              stepLogs = [`Aguardando plataforma · ${Date.now() - tFast}ms`];
+            } else {
+              const res = await window.vortexDesktop.playMusic({
+                platform: targetPlatform,
+                query: instantCmd.query,
+                newTab: instantCmd.newTab,
+                excludeTracks: recentTracksRef.current.map((r) => r.title),
+              });
+              if (res.ok && res.confirmed) {
+                const title = res.title || instantCmd.query;
+                const finalSrc = (res.source !== 'none' ? res.source : targetPlatform) as MusicPlatform;
+                setActiveMusicPlatform(finalSrc);
+                setCurrentMusicState({
+                  title,
+                  artist: res.artist,
+                  source: finalSrc,
+                  playing: true,
+                  url: res.url,
+                  updatedAt: Date.now(),
+                });
+                recordRecentTrack({
+                  title,
+                  artist: res.artist,
+                  source: finalSrc,
+                  query: instantCmd.query,
+                });
+                setMusicStatusLabel('Tocando');
+                const viaNote = res.via === 'spotify_api' ? ' (via API oficial)' : '';
+                replyText = `Tocando **${title}**${res.artist ? ` — ${res.artist}` : ''} no ${MUSIC_PLATFORM_LABELS[finalSrc] || finalSrc}${viaNote}.`;
+              } else {
+                setMusicStatusLabel('');
+                replyText = res.error || `Não consegui tocar "${instantCmd.query}" no ${MUSIC_PLATFORM_LABELS[targetPlatform]}.`;
+              }
+              stepLogs = [...formatTimingsSummary(res.timings), `Sem modelo · ${Date.now() - tFast}ms`];
             }
-            stepLogs = [...formatTimingsSummary(res.timings), `Sem modelo · ${Date.now() - tFast}ms`];
           }
 
           const savedReply = await appendMessage(user.uid, convIdFast, {
@@ -1867,9 +2307,11 @@ function VortexWorkspace() {
               m.id === tempAssistantId ? { ...savedReply, streaming: false, activityLog: stepLogs } : m
             )
           );
-          if (isVoiceMode && !aiCallMutedRef.current) {
-            setLastSpokenReply(replyText);
-            setIsPreparingAiSpeech(true);
+          if ((isVoiceMode && !aiCallMutedRef.current) || isBackgroundVoice) {
+            if (isVoiceMode) {
+              setLastSpokenReply(replyText);
+              setIsPreparingAiSpeech(true);
+            }
             void speakText({
               text: replyText,
               provider: profile.voiceProvider,
@@ -1879,21 +2321,46 @@ function VortexWorkspace() {
                   : apiKeys[profile.voiceProvider as ApiKeyProviderId]?.apiKey || '',
               voiceId: profile.voiceId,
               onStart: () => {
-                setIsPreparingAiSpeech(false);
-                setIsAiSpeaking(true);
+                if (isVoiceMode) {
+                  setIsPreparingAiSpeech(false);
+                  setIsAiSpeaking(true);
+                }
+                if (isBackgroundVoice) {
+                  setBgVoiceStatus('speaking');
+                  setBgVoiceNote(t.fpSpeaking);
+                }
               },
-              onAudioLevel: (lvl) => setAiAudioLevel(lvl),
+              onAudioLevel: (lvl) => {
+                if (isVoiceMode) setAiAudioLevel(lvl);
+                if (isBackgroundVoice) setBgVoiceLevel(lvl);
+              },
               onEnd: () => {
-                setIsPreparingAiSpeech(false);
-                setIsAiSpeaking(false);
-                setAiAudioLevel(0);
+                if (isVoiceMode) {
+                  setIsPreparingAiSpeech(false);
+                  setIsAiSpeaking(false);
+                  setAiAudioLevel(0);
+                }
+                if (isBackgroundVoice) {
+                  setBgVoiceStatus('idle');
+                  setBgVoiceLevel(0);
+                  setBgVoiceNote('');
+                }
               },
               onError: (msg) => {
-                setIsPreparingAiSpeech(false);
-                setIsAiSpeaking(false);
-                setVoiceCallError(msg);
+                if (isVoiceMode) {
+                  setIsPreparingAiSpeech(false);
+                  setIsAiSpeaking(false);
+                  setVoiceCallError(msg);
+                }
+                if (isBackgroundVoice) {
+                  setBgVoiceStatus('idle');
+                  setBgVoiceLevel(0);
+                  setBgVoiceNote('');
+                }
               },
-              onVoiceFallbackToText: (reason) => setVoiceCallError(reason),
+              onVoiceFallbackToText: (reason) => {
+                if (isVoiceMode) setVoiceCallError(reason);
+              },
             });
           }
           setCallLiveStatus('');
@@ -1952,10 +2419,13 @@ function VortexWorkspace() {
         messagesRef.current = historySnapshot;
         setMessages([...historySnapshot, placeholderMsg]);
 
+        const requestProvider: ChatProviderId = isDevMode
+          ? devModelSelection.provider
+          : profile.activeProvider;
         const activeKey =
-          profile.activeProvider === 'free_gemini'
+          requestProvider === 'free_gemini'
             ? apiKeys.gemini_voice?.apiKey || ''
-            : apiKeys[profile.activeProvider as ApiKeyProviderId]?.apiKey || '';
+            : apiKeys[requestProvider as ApiKeyProviderId]?.apiKey || '';
 
         const currentDevProj = devProjectRef.current;
 
@@ -1980,7 +2450,7 @@ function VortexWorkspace() {
                 ...(devSelectedPath && allFilePaths.includes(devSelectedPath) ? [devSelectedPath] : []),
                 ...allFilePaths.filter((p) => !/\.(png|jpg|jpeg|webp|gif|ico|woff2?|ttf|zip|pdf|mp3|mp4)$/i.test(p)),
               ])
-            ).slice(0, 4);
+            );
 
             for (const p of candidatePaths) {
               if (isStaleSession()) return;
@@ -1988,20 +2458,20 @@ function VortexWorkspace() {
                 try {
                   const rd = await window.vortexDesktop.devReadProjectFile(currentDevProj.path, p);
                   if (rd.ok && typeof rd.content === 'string') {
-                    snippets.push({ path: p, content: rd.content.slice(0, 5000) });
+                    snippets.push({ path: p, content: rd.content });
                   }
                 } catch {
                   // skip unreadable snippet
                 }
               } else if (!currentDevProj.isDesktopFolder && webVirtualFilesRef.current[p] !== undefined) {
-                snippets.push({ path: p, content: webVirtualFilesRef.current[p].slice(0, 5000) });
+                snippets.push({ path: p, content: webVirtualFilesRef.current[p] });
               }
             }
           }
           devProjectContext = {
             name: currentDevProj?.name || '',
             hasFolder: Boolean(currentDevProj),
-            files: allFilePaths.slice(0, 120),
+            files: allFilePaths,
             snippets,
           };
         }
@@ -2057,54 +2527,64 @@ function VortexWorkspace() {
           return targetConvId;
         })();
 
-        // 15s hard timeout for chat (60s for Dev complete site generation)
-        responseTimeoutId = window.setTimeout(() => {
-          timedOutByClient = true;
-          abortController.abort();
-        }, isDevMode ? 60000 : 15000);
+        // Sem limite artificial de tempo na aba Dev (usuário pode parar pelo botão Parar)
+        if (!isDevMode) {
+          responseTimeoutId = window.setTimeout(() => {
+            timedOutByClient = true;
+            abortController.abort();
+          }, 15000);
+        }
 
-        // In Dev mode, automatically select the strongest coding model available on the user's key
-        const devProviderKeyList =
-          profile.activeProvider === 'free_gemini'
-            ? []
-            : (apiKeys[profile.activeProvider as ApiKeyProviderId]?.items as Array<{
-                id: string;
-                name?: string;
-                hasVision?: boolean;
-              }>) || [];
-        const effectiveDevChoice = isDevMode
-          ? pickStrongestModelForDev(
-              profile.activeProvider,
-              profile.activeModel,
-              devProviderKeyList
-            )
-          : { provider: profile.activeProvider, model: profile.activeModel };
-        const requestModel = effectiveDevChoice.model;
+        // Aba Dev usa seleção própria e separada do Chat; modelos de voz, imagem e "lite" são bloqueados.
+        if (isDevMode && !isAllowedDevModel(devModelSelection.model)) {
+          throw new Error(
+            `O modelo "${devModelSelection.model}" não é permitido na aba Dev. Escolha um modelo de programação no seletor da aba Dev.`
+          );
+        }
+        const requestModel = isDevMode ? devModelSelection.model : profile.activeModel;
+
+        // Se o modelo selecionado no Dev não tiver chave configurada, abre painel rápido para colar, verificar e pegar chave
+        const hasKeyForRequest =
+          requestProvider === 'free_gemini'
+            ? !window.vortexDesktop?.isDesktop || Boolean(desktopAiStudioStatus.hasKey || apiKeys.gemini_voice?.apiKey)
+            : Boolean(apiKeys[requestProvider as ApiKeyProviderId]?.apiKey);
+        if (isDevMode && !hasKeyForRequest) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId && m.id !== tempUserId));
+          setQuickKeyPrompt({
+            open: true,
+            provider: requestProvider,
+            modelId: requestModel,
+            modelName: requestModel,
+            hasVision: devModelSelection.hasVision,
+            resumePrompt: userText,
+          });
+          return;
+        }
 
         if (isDevMode && !isStaleSession()) {
           const initProgress: DevProgressItem[] = [
-            { label: t.devProgressPlanning, status: 'active' },
+            { label: t.devStagePlan, status: 'active' },
           ];
           setMessages((prev) =>
             prev.map((m) =>
               m.id === tempAssistantId
-                ? { ...m, devProgress: initProgress, liveStatus: t.devProgressPlanning }
+                ? { ...m, devProgress: initProgress, liveStatus: t.devStagePlan }
                 : m
             )
           );
         }
 
-        // Only send recent history (#38)
-        const historyLimit = trivialChat ? 2 : isDevMode ? 12 : isVoiceMode || simpleAction ? 4 : 6;
+        // Sem limite artificial de histórico na aba Dev
+        const historyLimit = trivialChat ? 2 : isDevMode ? historySnapshot.length : isVoiceMode || simpleAction ? 4 : 6;
         const res = await fetch('/api/ai/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: abortController.signal,
           body: JSON.stringify({
-            provider: profile.activeProvider,
+            provider: requestProvider,
             model: requestModel,
             apiKey: activeKey,
-            voiceMode: isVoiceMode,
+            voiceMode: isVoiceMode || isBackgroundVoice,
             simpleAction,
             trivialChat,
             devMode: isDevMode,
@@ -2115,6 +2595,8 @@ function VortexWorkspace() {
                 : {
                     ...(currentMusicStateRef.current || {}),
                     preferredPlatform: preferredMusicPlatform,
+                    activePlatform: activeMusicPlatformRef.current || undefined,
+                    recentTracks: recentTracksRef.current.slice(0, 20).map((r) => r.title),
                   },
             messages: historySnapshot
               .slice(-historyLimit)
@@ -2150,6 +2632,10 @@ function VortexWorkspace() {
         let finalAction: VortexAction | null = null;
         let finalSourceMeta: ActionSourceMeta = { tainted: false, reasons: [] };
         let streamError = '';
+        let streamTruncated = false;
+        let streamRateLimited = false;
+        let streamRetryAfterSec = 20;
+        let streamMissingKey = false;
 
         const updatePlaceholder = (patch: Partial<ChatMessage>) => {
           if (isStaleSession()) return;
@@ -2226,7 +2712,18 @@ function VortexWorkspace() {
               }
             } else if (eventName === 'error') {
               clearResponseTimeout();
-              streamError = String(payload.error || 'Erro ao conversar com o modelo.');
+              const rawErr = String(payload.error || 'Erro ao conversar com o modelo.');
+              if (payload.missingKey === true) {
+                streamMissingKey = true;
+              }
+              if (isDevMode && (payload.rateLimited === true || isRateLimitOrQuotaError(rawErr))) {
+                streamRateLimited = true;
+                const retrySec = Number(payload.retryAfterSec);
+                streamRetryAfterSec = Number.isFinite(retrySec) && retrySec > 0 ? Math.min(300, Math.ceil(retrySec)) : 20;
+                streamError = `${rawErr}${rawErr.includes('não trocou') ? '' : ' (O Vortex Code não trocou de modelo sozinho — aguarde ou escolha outro modelo no seletor da aba Dev.)'}`;
+              } else {
+                streamError = rawErr;
+              }
             } else if (eventName === 'done') {
               clearResponseTimeout();
               if (typeof payload.actualModel === 'string' && payload.actualModel.trim()) {
@@ -2254,6 +2751,9 @@ function VortexWorkspace() {
               if (typeof payload.thoughtSummary === 'string' && payload.thoughtSummary.trim()) {
                 finalThought = payload.thoughtSummary;
               }
+              if (payload.truncated === true) {
+                streamTruncated = true;
+              }
               if (typeof payload.devRawOutput === 'string') {
                 devRawOutput = payload.devRawOutput;
               }
@@ -2262,6 +2762,54 @@ function VortexWorkspace() {
         }
         clearResponseTimeout();
         if (isStaleSession()) return;
+
+        if (streamMissingKey && isDevMode) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
+          setQuickKeyPrompt({
+            open: true,
+            provider: requestProvider,
+            modelId: requestModel,
+            modelName: requestModel,
+            hasVision: devModelSelection.hasVision,
+            resumePrompt: userText,
+          });
+          return;
+        }
+
+        if (streamRateLimited && isDevMode) {
+          const partial = devRawOutput
+            ? `${devAccumulatedRawRef.current}\n${devRawOutput}`
+            : devAccumulatedRawRef.current;
+          devAccumulatedRawRef.current = partial;
+          persistDevStageProgress(convId, {
+            lastPrompt: userText,
+            completedStages: ['Progresso parcial salvo'],
+            pendingStage: 'Aguardando limite do provedor (429)',
+          });
+          setDevRateLimitState({
+            provider: requestProvider,
+            model: requestModel,
+            prompt: userText,
+            partialOutput: partial,
+            remainingSec: streamRetryAfterSec,
+            error: streamError,
+          });
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === tempAssistantId
+                ? {
+                    ...m,
+                    streaming: false,
+                    liveStatus: '',
+                    isError: true,
+                    content: `${streamError}\n\nSeu progresso foi salvo. Aguarde a contagem acima, clique em "Retomar agora", troque de modelo ou clique em "Parar".`,
+                  }
+                : m
+            )
+          );
+          showToast(`Limite (429) em ${requestModel}. Aguardando ${streamRetryAfterSec}s para retomar.`, 'error');
+          return;
+        }
 
         if (streamError && !streamedText) {
           setMessages((prev) =>
@@ -2320,24 +2868,48 @@ function VortexWorkspace() {
         let devProgressResult: DevProgressItem[] | undefined;
         let devCardResult: DevProjectCardData | undefined;
         let pendingAutoFixPrompt = '';
+        let pendingAutoContinuePrompt = '';
         let aiText = streamedText.trim() || 'Pronto, senhor.';
 
         if (isDevMode && (devRawOutput || streamedText)) {
-          const parsedDev = parseDevFileBlocks(devRawOutput || streamedText);
+          const combinedDevRaw = devAccumulatedRawRef.current
+            ? `${devAccumulatedRawRef.current}\n${devRawOutput || streamedText}`
+            : devRawOutput || streamedText;
+          const openTagsCount = (combinedDevRaw.match(/<vortex_file\b/gi) || []).length;
+          const closeTagsCount = (combinedDevRaw.match(/<\/vortex_file>/gi) || []).length;
+          const hasUnclosedFileTag = openTagsCount > closeTagsCount;
+          const chunkLen = (devRawOutput || streamedText || '').length;
+
+          if ((streamTruncated || hasUnclosedFileTag) && chunkLen > 20 && devContinueCountRef.current < 8) {
+            devContinueCountRef.current += 1;
+            devAccumulatedRawRef.current = combinedDevRaw;
+            persistDevStageProgress(convId, {
+              lastPrompt: userText,
+              completedStages: [`Parte ${devContinueCountRef.current} recebida`],
+              pendingStage: 'Continuando resposta cortada automaticamente...',
+            });
+            pendingAutoContinuePrompt =
+              'Continue exatamente de onde parou, fechando o bloco <vortex_file> aberto (se houver) e entregando o restante dos arquivos completos sem repetir o que já foi concluído.';
+          } else {
+            devContinueCountRef.current = 0;
+            devAccumulatedRawRef.current = '';
+          }
+
+          const parsedDev = parseDevFileBlocks(combinedDevRaw);
           if (parsedDev.cleanText) {
             aiText = stripCodeBlocksForDevChat(parsedDev.cleanText) || 'Pronto, senhor.';
           } else {
             aiText = stripCodeBlocksForDevChat(aiText) || 'Pronto, senhor.';
           }
-          if (parsedDev.files.length > 0) {
+          if (parsedDev.files.length > 0 && !pendingAutoContinuePrompt) {
             const currentAttempt = Math.min(3, (devAutoFixAttemptRef.current || 0) + 1);
             devProgressResult = [
-              { label: t.devProgressPlanning, status: 'done' },
-              { label: t.devProgressWriting, status: 'active' },
+              { label: t.devStagePlan, status: 'done' },
+              { label: t.devStageCode, status: 'active' },
             ];
             updatePlaceholder({
               devProgress: devProgressResult,
-              liveStatus: t.devProgressWriting,
+              liveStatus: t.devStageCode,
             });
 
             let proj = devProjectRef.current;
@@ -2433,6 +3005,12 @@ function VortexWorkspace() {
             }
 
             if (appliedDevChanges.length > 0) {
+              const undoBucketKey = convId;
+              const prevStack = devUndoStackByConvRef.current[undoBucketKey] || [];
+              const nextStack = [...prevStack, appliedDevChanges.filter((c) => !c.error)].slice(-15);
+              devUndoStackByConvRef.current[undoBucketKey] = nextStack;
+              setDevUndoCount(nextStack.length);
+
               setDevLatestChanges((prev) => {
                 const next = { ...prev };
                 for (const ch of appliedDevChanges) next[ch.path] = ch;
@@ -2443,15 +3021,15 @@ function VortexWorkspace() {
               setDevSelectedContent(firstGood.afterContent || firstGood.beforeContent);
             }
 
-            // Compile, check errors, and auto-fix up to 3 attempts
+            // Compile, test buttons/links, and visually review (max 3 attempts)
             devProgressResult = [
-              { label: t.devProgressPlanning, status: 'done' },
-              { label: t.devProgressWriting, status: 'done' },
-              { label: t.devProgressCompiling(currentAttempt, 3), status: 'active' },
+              { label: t.devStagePlan, status: 'done' },
+              { label: t.devStageCode, status: 'done' },
+              { label: t.devStageCompile(currentAttempt, 3), status: 'active' },
             ];
             updatePlaceholder({
               devProgress: devProgressResult,
-              liveStatus: t.devProgressCompiling(currentAttempt, 3),
+              liveStatus: t.devStageCompile(currentAttempt, 3),
             });
 
             let compileRes: DevCompileResult;
@@ -2465,6 +3043,9 @@ function VortexWorkspace() {
 
             if (compileRes.ok) {
               devAutoFixAttemptRef.current = 0;
+              devLastErrorSigRef.current = '';
+              devSameErrorCountRef.current = 0;
+              persistDevStageProgress(convId, null);
               if (compileRes.html) {
                 setDevPreviewHtml(compileRes.html);
                 setDevPreviewError('');
@@ -2473,14 +3054,22 @@ function VortexWorkspace() {
               setDevPreviewUnknownPackages([]);
               setDevPreviewDesktopShot(compileRes.desktopScreenshot || '');
               setDevPreviewMobileShot(compileRes.mobileScreenshot || '');
+              const hasTestIssues =
+                Boolean(compileRes.brokenLinks?.length) ||
+                Boolean(compileRes.brokenImages?.length) ||
+                Boolean(compileRes.desktopOverflow) ||
+                Boolean(compileRes.mobileOverflow);
               devProgressResult = [
-                { label: t.devProgressPlanning, status: 'done' },
-                { label: t.devProgressWriting, status: 'done' },
-                { label: t.devProgressCompiling(currentAttempt, 3), status: 'done' },
-                { label: t.devProgressDone, status: 'done' },
+                { label: t.devStagePlan, status: 'done' },
+                { label: t.devStageCode, status: 'done' },
+                { label: t.devStageCompile(currentAttempt, 3), status: 'done' },
+                { label: t.devStageTest, status: hasTestIssues ? 'error' : 'done' },
+                { label: t.devStageReview, status: hasTestIssues ? 'error' : 'done' },
               ];
             } else if (compileRes.missingNode || compileRes.needsPackageConfirmation) {
               devAutoFixAttemptRef.current = 0;
+              devLastErrorSigRef.current = '';
+              devSameErrorCountRef.current = 0;
               const errMsg =
                 compileRes.errorSummaryPt ||
                 compileRes.errors[0] ||
@@ -2489,38 +3078,74 @@ function VortexWorkspace() {
               setDevPreviewMissingNode(Boolean(compileRes.missingNode));
               setDevPreviewUnknownPackages(compileRes.unknownPackages || []);
               devProgressResult = [
-                { label: t.devProgressPlanning, status: 'done' },
-                { label: t.devProgressWriting, status: 'done' },
-                { label: t.devProgressCompiling(currentAttempt, 3), status: 'error' },
+                { label: t.devStagePlan, status: 'done' },
+                { label: t.devStageCode, status: 'done' },
+                { label: t.devStageCompile(currentAttempt, 3), status: 'error' },
                 { label: t.devProgressFailed, status: 'error' },
               ];
             } else if (currentAttempt < 3) {
-              const nextAttempt = currentAttempt + 1;
-              devAutoFixAttemptRef.current = currentAttempt;
               const errMsg =
                 compileRes.errorSummaryPt ||
                 compileRes.errors[0] ||
                 'Erro de compilação no projeto.';
-              devProgressResult = [
-                { label: t.devProgressPlanning, status: 'done' },
-                { label: t.devProgressWriting, status: 'done' },
-                { label: t.devProgressCompiling(currentAttempt, 3), status: 'error' },
-                { label: t.devProgressAutoFixing(nextAttempt, 3), status: 'active' },
-              ];
-              pendingAutoFixPrompt = `A compilação ou verificação visual do site falhou na tentativa ${currentAttempt}/3. Corrija o erro abaixo e reenvie apenas os arquivos completos necessários:\n\nErro: ${errMsg}`;
+              const errSig = errMsg.trim().toLowerCase().slice(0, 180);
+              if (errSig && errSig === devLastErrorSigRef.current) {
+                devSameErrorCountRef.current += 1;
+              } else {
+                devLastErrorSigRef.current = errSig;
+                devSameErrorCountRef.current = 1;
+              }
+              if (devSameErrorCountRef.current >= 2) {
+                // Evita loop infinito: avisa o usuário que travou no mesmo erro
+                devAutoFixAttemptRef.current = 0;
+                const stuckMsg = `Travou no mesmo erro após tentar corrigir: ${errMsg}. Revise os detalhes, troque o modelo no seletor ou peça um ajuste manual.`;
+                setDevPreviewError(stuckMsg);
+                showToast('O agente travou no mesmo erro — revise ou troque de modelo.', 'error');
+                persistDevStageProgress(convId, {
+                  lastPrompt: userText,
+                  completedStages: ['Arquivos gerados'],
+                  pendingStage: `Erro repetido: ${errMsg.slice(0, 80)}`,
+                });
+                devProgressResult = [
+                  { label: t.devStagePlan, status: 'done' },
+                  { label: t.devStageCode, status: 'done' },
+                  { label: t.devStageCompile(currentAttempt, 3), status: 'error' },
+                  { label: 'Travou no mesmo erro', status: 'error' },
+                ];
+              } else {
+                const nextAttempt = currentAttempt + 1;
+                devAutoFixAttemptRef.current = currentAttempt;
+                devProgressResult = [
+                  { label: t.devStagePlan, status: 'done' },
+                  { label: t.devStageCode, status: 'done' },
+                  { label: t.devStageCompile(currentAttempt, 3), status: 'error' },
+                  { label: t.devProgressAutoFixing(nextAttempt, 3), status: 'active' },
+                ];
+                pendingAutoFixPrompt = `A compilação, teste de botões/links ou revisão visual do site falhou na tentativa ${currentAttempt}/3. Corrija o erro abaixo editando apenas os arquivos necessários:\n\nErro: ${errMsg}`;
+              }
             } else {
               devAutoFixAttemptRef.current = 0;
+              devLastErrorSigRef.current = '';
+              devSameErrorCountRef.current = 0;
               const errMsg =
                 compileRes.errorSummaryPt ||
                 compileRes.errors[0] ||
                 'Erro de compilação no projeto.';
-              setDevPreviewError(errMsg);
+              setDevPreviewError(
+                `Não foi possível compilar após 3 tentativas (travou aqui): ${errMsg}`
+              );
+              showToast('Revisão atingiu 3 tentativas sem resolver o erro. Confira os detalhes.', 'error');
               setDevPreviewMissingNode(false);
               setDevPreviewUnknownPackages([]);
+              persistDevStageProgress(convId, {
+                lastPrompt: userText,
+                completedStages: ['Arquivos gerados'],
+                pendingStage: `Pendente correção: ${errMsg.slice(0, 80)}`,
+              });
               devProgressResult = [
-                { label: t.devProgressPlanning, status: 'done' },
-                { label: t.devProgressWriting, status: 'done' },
-                { label: t.devProgressCompiling(3, 3), status: 'error' },
+                { label: t.devStagePlan, status: 'done' },
+                { label: t.devStageCode, status: 'done' },
+                { label: t.devStageCompile(3, 3), status: 'error' },
                 { label: t.devProgressFailed, status: 'error' },
               ];
             }
@@ -2545,6 +3170,14 @@ function VortexWorkspace() {
                 unknownPackages: compileRes.unknownPackages || [],
                 desktopScreenshot: compileRes.desktopScreenshot || undefined,
                 mobileScreenshot: compileRes.mobileScreenshot || undefined,
+                testedButtons: compileRes.testedButtons,
+                testedLinks: compileRes.testedLinks,
+                brokenImages: compileRes.brokenImages,
+                brokenLinks: compileRes.brokenLinks,
+                consoleErrors: compileRes.consoleErrors,
+                desktopOverflow: compileRes.desktopOverflow,
+                mobileOverflow: compileRes.mobileOverflow,
+                canUndo: (devUndoStackByConvRef.current[convId] || []).length > 0,
                 attempts: currentAttempt,
                 readyAt: new Date().toISOString(),
               };
@@ -2561,10 +3194,12 @@ function VortexWorkspace() {
         }
         if (isVoiceMode) setLastSpokenReply(aiText);
 
-        // Start TTS IMMEDIATELY on voice mode without waiting for Firestore round-trip!
-        if (isVoiceMode && !aiCallMutedRef.current) {
-          setCallLiveStatus('Gerando voz...');
-          setIsPreparingAiSpeech(true);
+        // Start TTS IMMEDIATELY on voice mode or background floating voice without waiting for Firestore round-trip!
+        if ((isVoiceMode && !aiCallMutedRef.current) || isBackgroundVoice) {
+          if (isVoiceMode) {
+            setCallLiveStatus('Gerando voz...');
+            setIsPreparingAiSpeech(true);
+          }
           const voiceKey =
             profile.voiceProvider === 'browser'
               ? ''
@@ -2575,27 +3210,50 @@ function VortexWorkspace() {
             apiKey: voiceKey,
             voiceId: profile.voiceId,
             onStart: () => {
-              setIsPreparingAiSpeech(false);
-              setIsAiSpeaking(true);
-              setSpeakingMsgId(tempAssistantId);
-              setCallLiveStatus('Vortex Code falando...');
+              if (isVoiceMode) {
+                setIsPreparingAiSpeech(false);
+                setIsAiSpeaking(true);
+                setSpeakingMsgId(tempAssistantId);
+                setCallLiveStatus('Vortex Code falando...');
+              }
+              if (isBackgroundVoice) {
+                setBgVoiceStatus('speaking');
+                setBgVoiceNote(t.fpSpeaking);
+              }
             },
-            onAudioLevel: (lvl) => setAiAudioLevel(lvl),
+            onAudioLevel: (lvl) => {
+              if (isVoiceMode) setAiAudioLevel(lvl);
+              if (isBackgroundVoice) setBgVoiceLevel(lvl);
+            },
             onEnd: () => {
-              setIsPreparingAiSpeech(false);
-              setIsAiSpeaking(false);
-              setAiAudioLevel(0);
-              setSpeakingMsgId((prev) => (prev === tempAssistantId ? null : prev));
-              setCallLiveStatus('');
+              if (isVoiceMode) {
+                setIsPreparingAiSpeech(false);
+                setIsAiSpeaking(false);
+                setAiAudioLevel(0);
+                setSpeakingMsgId((prev) => (prev === tempAssistantId ? null : prev));
+                setCallLiveStatus('');
+              }
+              if (isBackgroundVoice) {
+                setBgVoiceStatus('idle');
+                setBgVoiceLevel(0);
+                setBgVoiceNote('');
+              }
             },
             onError: (msg) => {
-              setIsPreparingAiSpeech(false);
-              setIsAiSpeaking(false);
-              setVoiceCallError(msg);
-              showToast(msg, 'error');
+              if (isVoiceMode) {
+                setIsPreparingAiSpeech(false);
+                setIsAiSpeaking(false);
+                setVoiceCallError(msg);
+                showToast(msg, 'error');
+              }
+              if (isBackgroundVoice) {
+                setBgVoiceStatus('idle');
+                setBgVoiceLevel(0);
+                setBgVoiceNote('');
+              }
             },
             onVoiceFallbackToText: (reason) => {
-              setVoiceCallError(reason);
+              if (isVoiceMode) setVoiceCallError(reason);
             },
           });
         }
@@ -2631,12 +3289,13 @@ function VortexWorkspace() {
           model: requestModel,
         });
 
-        if (pendingAutoFixPrompt && !isStaleSession()) {
+        if ((pendingAutoContinuePrompt || pendingAutoFixPrompt) && !isStaleSession()) {
+          const nextAutoPrompt = pendingAutoContinuePrompt || pendingAutoFixPrompt;
           autoFixTimerRef.current = window.setTimeout(() => {
             autoFixTimerRef.current = null;
             if (requestSessionId !== workspaceSessionRef.current) return;
             if (activeTabRef.current !== 'dev') return;
-            void sendMessageCoreRef.current?.(pendingAutoFixPrompt);
+            void sendMessageCoreRef.current?.(nextAutoPrompt);
           }, 150);
         }
 
@@ -2729,25 +3388,53 @@ function VortexWorkspace() {
                 const isInstall =
                   Boolean(execAction.installTarget) ||
                   /(winget\s+install|msiexec|choco\s+install|scoop\s+install)/i.test(execAction.payload);
-                setPendingPermission({
-                  action: {
-                    ...execAction,
-                    ...(prep.safety ? { safety: prep.safety } : {}),
-                    ...(isInstall ? { attempt: execAction.attempt || 1, maxAttempts: 3 } : {}),
-                  },
-                  convId,
-                  messageId: aiMsg.id,
-                  confirmationId: prep.confirmationId,
-                  sourceMeta: effectiveSourceMeta,
-                });
+                const autoAllowedReadOnly =
+                  isDevMode &&
+                  devReadOnlySessionRef.current &&
+                  !effectiveSourceMeta.tainted &&
+                  execAction.type === 'run_command' &&
+                  Boolean(prep.safety?.isReadOnly) &&
+                  !prep.safety?.requiresAlwaysConfirm &&
+                  !prep.safety?.needsUac;
+                const preparedAction: VortexAction = {
+                  ...execAction,
+                  ...(prep.cwd ? { cwd: prep.cwd } : {}),
+                  ...(prep.safety ? { safety: prep.safety } : {}),
+                  ...(isInstall ? { attempt: execAction.attempt || 1, maxAttempts: 3 } : {}),
+                };
+                if (autoAllowedReadOnly && preparedAction.type === 'run_command') {
+                  await runExecutorDesktopAction(
+                    convId,
+                    aiMsg.id,
+                    preparedAction as VortexAction & { type: DesktopExecutorActionType },
+                    {
+                      confirmationId: prep.confirmationId,
+                      confirmed: false,
+                      sessionReadOnlyApproved: true,
+                      sourceMeta: effectiveSourceMeta,
+                    }
+                  );
+                } else {
+                  setPendingPermission({
+                    action: preparedAction,
+                    convId,
+                    messageId: aiMsg.id,
+                    confirmationId: prep.confirmationId,
+                    sourceMeta: effectiveSourceMeta,
+                  });
+                }
               }
             }
           } else {
-            // Other actions (open_url, youtube_play, spotify_play, music_control, close_app, etc.)
+            // Other actions (open_url, play_music, 5 music platforms, music_control, close_app, etc.)
             const isDirectMusic =
               window.vortexDesktop?.isDesktop &&
-              (finalAction!.type === 'spotify_play' ||
+              (finalAction!.type === 'play_music' ||
+                finalAction!.type === 'spotify_play' ||
                 finalAction!.type === 'youtube_play' ||
+                finalAction!.type === 'youtube_music_play' ||
+                finalAction!.type === 'deezer_play' ||
+                finalAction!.type === 'soundcloud_play' ||
                 finalAction!.type === 'music_control');
             const hasAlways = permissionsRef.current.some(
               (p) => p.actionKey === finalAction!.type && p.decision === 'always'
@@ -2840,21 +3527,29 @@ function VortexWorkspace() {
     [
       apiKeys,
       attachment,
+      desktopAiStudioStatus.hasKey,
+      devModelSelection.hasVision,
+      devModelSelection.model,
+      devModelSelection.provider,
       devSelectedPath,
       language,
       normalizeExecutorActionClient,
+      persistDevStageProgress,
       preferredMusicPlatform,
       profile.activeModel,
       profile.activeModelHasVision,
       profile.activeProvider,
       profile.voiceId,
       profile.voiceProvider,
+      recordRecentTrack,
       runActionAndRecord,
       runExecutorDesktopAction,
       sendActionFeedbackToAi,
       showToast,
       stripLiveStreamingTokens,
       t.cannotReplyPrefix,
+      t.fpSpeaking,
+      t.fpThinking,
       t.interrupted,
       t.searchingStatus,
       t.statusThinkingFast,
@@ -2934,38 +3629,64 @@ function VortexWorkspace() {
       if (call.name === 'play_music' && desktop.playMusic) {
         const query = String(args.query || '').trim();
         if (!query) return { ok: false, error: 'Informe o nome da música ou artista.' };
-        const reqPlat = String(args.platform || '').toLowerCase();
-        const platform =
-          reqPlat === 'youtube' || reqPlat === 'spotify' ? reqPlat : preferredMusicPlatform;
+        const reqPlat = String(args.platform || '').trim().toLowerCase();
+        const validPlats: MusicPlatform[] = [
+          'spotify',
+          'youtube',
+          'youtube_music',
+          'deezer',
+          'soundcloud',
+        ];
+        const platform: MusicPlatform | null = validPlats.includes(reqPlat as MusicPlatform)
+          ? (reqPlat as MusicPlatform)
+          : activeMusicPlatformRef.current ||
+            (preferredMusicPlatform !== 'ask' ? preferredMusicPlatform : null);
+        if (!platform) {
+          return {
+            ok: false,
+            needsPlatform: true,
+            error:
+              'Pergunte ao usuário em qual plataforma deseja ouvir: Spotify, YouTube, YouTube Music, Deezer ou SoundCloud.',
+          };
+        }
         setMusicStatusLabel('Procurando...');
         setCallLiveStatus('Procurando...');
-        const res = await desktop.playMusic({ platform, query });
+        const res = await desktop.playMusic({
+          platform,
+          query,
+          excludeTracks: recentTracksRef.current.map((r) => r.title),
+        });
         setCallLiveStatus('');
         if (res.ok && res.confirmed) {
           const title = res.title || query;
+          const finalSrc = (res.source !== 'none' ? res.source : platform) as MusicPlatform;
+          setActiveMusicPlatform(finalSrc);
           setCurrentMusicState({
             title,
             artist: res.artist,
-            source: res.source,
+            source: finalSrc,
             playing: true,
             url: res.url,
             updatedAt: Date.now(),
           });
+          recordRecentTrack({ title, artist: res.artist, source: finalSrc, query });
           setMusicStatusLabel('Tocando');
           return {
             ok: true,
             playing: true,
             title,
             artist: res.artist || '',
-            source: res.source,
-            fallbackFrom: res.fallbackFrom,
+            source: finalSrc,
+            via: res.via,
           };
         }
         setMusicStatusLabel('');
         return {
           ok: false,
           playing: false,
-          error: res.error || `Não consegui tocar "${query}".`,
+          canAskSwitch: Boolean(res.canAskSwitch ?? true),
+          requiresPremium: Boolean(res.requiresPremium),
+          error: res.error || `Não consegui tocar "${query}" no ${MUSIC_PLATFORM_LABELS[platform]}.`,
         };
       }
 
@@ -3052,7 +3773,7 @@ function VortexWorkspace() {
 
       return { ok: false, error: `Ação desconhecida: ${call.name}` };
     },
-    [preferredMusicPlatform]
+    [preferredMusicPlatform, recordRecentTrack]
   );
 
   const handleLiveTurnComplete = useCallback(
@@ -3107,20 +3828,132 @@ function VortexWorkspace() {
     [profile.activeModel, profile.activeProvider, user]
   );
 
+  const handleCancelBackgroundVoice = useCallback(() => {
+    bgVoiceCancelledRef.current = true;
+    if (bgRecRef.current) {
+      const s = bgRecRef.current;
+      bgRecRef.current = null;
+      s.cancel();
+    }
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    stopSpeaking();
+    setBgVoiceStatus('idle');
+    setBgVoiceLevel(0);
+    setBgVoiceNote('');
+  }, []);
+
+  const handleToggleBackgroundVoice = useCallback(async () => {
+    const cur = bgVoiceStatusRef.current;
+    if (cur === 'listening' && bgRecRef.current) {
+      const session = bgRecRef.current;
+      bgRecRef.current = null;
+      bgVoiceCancelledRef.current = false;
+      setBgVoiceStatus('thinking');
+      setBgVoiceNote(t.fpThinking);
+      setBgVoiceLevel(0.32);
+      const recorded = await session.stop();
+      if (bgVoiceCancelledRef.current) return;
+      if (!recorded || recorded.blob.size < 300) {
+        setBgVoiceStatus('idle');
+        setBgVoiceLevel(0);
+        setBgVoiceNote('');
+        return;
+      }
+      const tr = await transcribeAudioBlob({
+        blob: recorded.blob,
+        mimeType: recorded.mimeType,
+        groqApiKey: apiKeys.groq?.apiKey || '',
+        geminiApiKey: apiKeys.gemini_voice?.apiKey || '',
+        preferredProvider: profile.activeProvider === 'groq' ? 'groq' : 'gemini',
+        language: 'auto',
+      });
+      if (bgVoiceCancelledRef.current) return;
+      if (!tr.ok || !tr.text?.trim()) {
+        setBgVoiceStatus('error');
+        setBgVoiceNote('Sem áudio');
+        window.setTimeout(() => {
+          if (bgVoiceStatusRef.current === 'error') {
+            setBgVoiceStatus('idle');
+            setBgVoiceNote('');
+          }
+        }, 2200);
+        return;
+      }
+      if (sendingRef.current) {
+        setBgVoiceStatus('error');
+        setBgVoiceNote('Ocupado');
+        window.setTimeout(() => {
+          if (bgVoiceStatusRef.current === 'error') {
+            setBgVoiceStatus('idle');
+            setBgVoiceNote('');
+          }
+        }, 2000);
+        return;
+      }
+      await sendMessageCoreRef.current?.(tr.text.trim(), { backgroundVoice: true });
+      if (bgVoiceStatusRef.current === 'thinking' && !bgVoiceCancelledRef.current) {
+        setBgVoiceStatus('idle');
+        setBgVoiceLevel(0);
+        setBgVoiceNote('');
+      }
+      return;
+    }
+
+    if (cur === 'speaking' || cur === 'thinking') {
+      handleCancelBackgroundVoice();
+      return;
+    }
+
+    // Start background mic recording (NEVER open VoiceCallModal, NEVER focus mainWindow!)
+    bgVoiceCancelledRef.current = false;
+    const session = await startAudioRecording({
+      onAudioLevel: (lvl) => {
+        if (!bgVoiceCancelledRef.current) setBgVoiceLevel(lvl);
+      },
+      onError: () => {
+        setBgVoiceStatus('error');
+        setBgVoiceNote('Mic off');
+        window.setTimeout(() => {
+          if (bgVoiceStatusRef.current === 'error') {
+            setBgVoiceStatus('idle');
+            setBgVoiceNote('');
+          }
+        }, 2200);
+      },
+    });
+    if (!session || bgVoiceCancelledRef.current) return;
+    bgRecRef.current = session;
+    setBgVoiceStatus('listening');
+    setBgVoiceNote(t.fpListening);
+    setBgVoiceLevel(0.2);
+  }, [
+    apiKeys.gemini_voice?.apiKey,
+    apiKeys.groq?.apiKey,
+    handleCancelBackgroundVoice,
+    profile.activeProvider,
+    t.fpListening,
+    t.fpThinking,
+  ]);
+
   // Listen to native Electron floating bar actions
   useEffect(() => {
     const desktop = window.vortexDesktop;
     if (!desktop?.onQuickAction || !user) return;
     return desktop.onQuickAction((action) => {
       if (action === 'mic') {
-        setVoiceCallOpen(true);
+        void handleToggleBackgroundVoice();
+      } else if (action === 'mic_cancel') {
+        handleCancelBackgroundVoice();
       } else if (action === 'screenshot') {
         void handleToggleLiveScreen();
       } else if (action === 'close_floating') {
         void handleUpdateProfile({ floatingPanelEnabled: false });
       }
     });
-  }, [handleToggleLiveScreen, handleUpdateProfile, user]);
+  }, [handleCancelBackgroundVoice, handleToggleBackgroundVoice, handleToggleLiveScreen, handleUpdateProfile, user]);
 
   // Unified Image + File (PDF, code, text, CSV, JSON) upload handler
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -3278,6 +4111,11 @@ function VortexWorkspace() {
 
     activeTabRef.current = nextTab;
     setActiveTab(nextTab);
+    if (nextTab !== 'dev' && devReadOnlySessionRef.current) {
+      devReadOnlySessionRef.current = false;
+      setDevReadOnlySession(false);
+      void window.vortexDesktop?.devSetReadOnlySession?.(false);
+    }
     setPlusMenuOpen(false);
     setOpenConvMenuId(null);
     setSidebarOpen(false);
@@ -3411,7 +4249,10 @@ function VortexWorkspace() {
     setCreateProjectModalOpen(true);
   };
 
-  const handleCreateWebProject = async (projectName: string) => {
+  const handleCreateWebProject = async (
+    projectName: string,
+    templateId: DevTemplateId = 'blank'
+  ) => {
     cancelActiveWorkspaceSession();
     const sessionAtStart = workspaceSessionRef.current;
     setCreateProjectModalOpen(false);
@@ -3420,11 +4261,21 @@ function VortexWorkspace() {
     setSidebarOpen(false);
     resetDevWorkspaceUi();
 
+    const templateFiles = getDevTemplateFiles(templateId, projectName);
+    webVirtualFilesRef.current = { ...templateFiles };
+    const virtualEntries: DevProjectFileEntry[] = Object.keys(templateFiles)
+      .sort((a, b) => a.localeCompare(b))
+      .map((p) => ({
+        path: p,
+        size: new Blob([templateFiles[p]]).size,
+        isDirectory: false,
+      }));
+
     const nextProj: DevProjectInfo = {
       name: projectName,
       path: `virtual://${projectName}`,
       isDesktopFolder: false,
-      files: [],
+      files: virtualEntries,
     };
     setDevProject(nextProj);
     devProjectRef.current = nextProj;
@@ -3455,7 +4306,82 @@ function VortexWorkspace() {
       messagesRef.current = [];
       setMessages([]);
     }
-    showToast(`Projeto criado: ${projectName}`);
+    showToast(
+      virtualEntries.length > 0
+        ? `Projeto criado com base pronta (${virtualEntries.length} arquivos): ${projectName}`
+        : `Projeto criado: ${projectName}`
+    );
+  };
+
+  const handleUndoDevChanges = async () => {
+    const convId = activeConvIdRef.current;
+    const proj = devProjectRef.current;
+    if (!convId || !proj) return;
+    const stack = devUndoStackByConvRef.current[convId] || [];
+    if (stack.length === 0) return;
+
+    const lastBatch = stack[stack.length - 1];
+    const remaining = stack.slice(0, -1);
+
+    try {
+      if (proj.isDesktopFolder && window.vortexDesktop?.devApplyProjectChanges) {
+        const revertOps = lastBatch.map((ch) =>
+          ch.action === 'create'
+            ? { path: ch.path, action: 'delete' as const, content: '' }
+            : { path: ch.path, action: 'edit' as const, content: ch.beforeContent }
+        );
+        const res = await window.vortexDesktop.devApplyProjectChanges(proj.path, revertOps);
+        if (!res.ok) {
+          showToast(res.error || 'Não foi possível desfazer a alteração.', 'error');
+          return;
+        }
+        if (window.vortexDesktop.devListProjectFiles) {
+          const listed = await window.vortexDesktop.devListProjectFiles(proj.path);
+          if (listed.ok) {
+            setDevProject((prev) => {
+              const updated = prev ? { ...prev, files: listed.files } : prev;
+              if (updated) {
+                devProjectRef.current = updated;
+                devProjectsByConvRef.current[convId] = updated;
+              }
+              return updated;
+            });
+          }
+        }
+      } else {
+        const nextVirtual = { ...webVirtualFilesRef.current };
+        for (const ch of lastBatch) {
+          if (ch.action === 'create') {
+            delete nextVirtual[ch.path];
+          } else {
+            nextVirtual[ch.path] = ch.beforeContent;
+          }
+        }
+        webVirtualFilesRef.current = nextVirtual;
+        const entries: DevProjectFileEntry[] = Object.keys(nextVirtual)
+          .sort((a, b) => a.localeCompare(b))
+          .map((p) => ({
+            path: p,
+            size: new Blob([nextVirtual[p]]).size,
+            isDirectory: false,
+          }));
+        setDevProject((prev) => {
+          const updated = prev ? { ...prev, files: entries } : prev;
+          if (updated) {
+            devProjectRef.current = updated;
+            devProjectsByConvRef.current[convId] = updated;
+          }
+          return updated;
+        });
+      }
+
+      devUndoStackByConvRef.current[convId] = remaining;
+      setDevUndoCount(remaining.length);
+      setDevLatestChanges({});
+      showToast(t.devUndoSuccess);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao desfazer alteração.', 'error');
+    }
   };
 
   const handleRefreshDevFiles = async () => {
@@ -3668,16 +4594,22 @@ function VortexWorkspace() {
       type: 'run_command',
       title: 'Instalar Node.js (LTS) oficial via winget',
       description: 'Necessário para rodar npm install e vite build ao compilar sites no Vortex Code Dev.',
+      reason: 'O Node.js não foi encontrado neste PC. Ele é necessário para instalar pacotes e compilar o projeto web.',
+      source: 'winget (repositório oficial Microsoft — OpenJS.NodeJS.LTS)',
+      cwd: devProjectRef.current?.path || undefined,
       payload: 'winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements',
       installTarget: 'Node.js LTS',
+      attempt: 1,
+      maxAttempts: 3,
     };
     const prep = desktop.prepareAction
       ? await desktop.prepareAction({ action: installAction })
-      : { ok: true, confirmationId: undefined, safety: undefined };
+      : { ok: true, confirmationId: undefined, cwd: undefined, safety: undefined };
     const convId = activeConvIdRef.current || activeConvId || '';
     setPendingPermission({
       action: {
         ...installAction,
+        ...(prep.cwd ? { cwd: prep.cwd } : {}),
         ...(prep.safety ? { safety: prep.safety } : {}),
       },
       convId,
@@ -3700,8 +4632,11 @@ function VortexWorkspace() {
   });
 
   useEffect(() => {
-    sendMessageCoreRef.current = async (text: string) => {
-      await sendMessageCore(text);
+    sendMessageCoreRef.current = async (
+      text: string,
+      opts?: { voiceMode?: boolean; backgroundVoice?: boolean }
+    ) => {
+      await sendMessageCore(text, opts);
     };
   });
 
@@ -3950,17 +4885,11 @@ function VortexWorkspace() {
   };
 
   const handleOpenRuntimeDownload = (url: string) => {
-    if (window.vortexDesktop?.openExternal) {
-      void window.vortexDesktop.openExternal(url);
-      return;
-    }
-    const a = document.createElement('a');
-    a.href = url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    void openExternalHttps(url).then((res) => {
+      if (!res.ok) {
+        showToast(res.error || 'Apenas links https:// oficiais são permitidos.', 'error');
+      }
+    });
   };
 
   const handleTogglePinConv = async (conv: Conversation) => {
@@ -4051,41 +4980,27 @@ function VortexWorkspace() {
     rawActiveConv && (rawActiveConv.mode === 'dev' ? 'dev' : 'chat') === activeTab
       ? rawActiveConv
       : undefined;
+  const displayedProviderId = activeTab === 'dev' ? devModelSelection.provider : profile.activeProvider;
   const providerDisplay =
-    profile.activeProvider === 'free_gemini'
+    displayedProviderId === 'free_gemini'
       ? t.providerFree
-      : profile.activeProvider === 'openai'
+      : displayedProviderId === 'openai'
         ? 'ChatGPT'
-        : profile.activeProvider === 'xai'
+        : displayedProviderId === 'xai'
           ? 'Grok'
-          : profile.activeProvider === 'anthropic'
+          : displayedProviderId === 'anthropic'
             ? 'Claude'
-            : profile.activeProvider === 'groq'
+            : displayedProviderId === 'groq'
               ? 'Groq'
               : 'OpenRouter';
-  const devBestChoice =
+  const displayedModelName =
     activeTab === 'dev'
-      ? pickStrongestModelForDev(
-          profile.activeProvider,
-          profile.activeModel,
-          profile.activeProvider === 'free_gemini'
-            ? []
-            : (apiKeys[profile.activeProvider as ApiKeyProviderId]?.items as Array<{
-                id: string;
-                name?: string;
-                hasVision?: boolean;
-              }>) || []
-        )
-      : null;
-  const displayedModelName = devBestChoice
-    ? activeModelRuntime && activeModelRuntime !== devBestChoice.model && profile.activeProvider === 'free_gemini'
-      ? `${activeModelRuntime}`
-      : devBestChoice.model
-    : profile.activeProvider === 'free_gemini'
-      ? activeModelRuntime && activeModelRuntime !== profile.activeModel
-        ? `${profile.activeModel} (${activeModelRuntime})`
-        : profile.activeModel
-      : profile.activeModel;
+      ? devModelSelection.model
+      : profile.activeProvider === 'free_gemini'
+        ? activeModelRuntime && activeModelRuntime !== profile.activeModel
+          ? `${profile.activeModel} (${activeModelRuntime})`
+          : profile.activeModel
+        : profile.activeModel;
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#0F1012] text-[#F2F3F5]">
@@ -4397,7 +5312,12 @@ function VortexWorkspace() {
             </div>
             <button
               type="button"
-              onClick={() => void signOut(auth)}
+              onClick={() => {
+                devReadOnlySessionRef.current = false;
+                setDevReadOnlySession(false);
+                void window.vortexDesktop?.devSetReadOnlySession?.(false);
+                void signOut(auth);
+              }}
               title={t.signOut}
               className="rounded-md p-1.5 text-[#7E8794] hover:bg-[#1E2026] hover:text-white"
             >
@@ -4493,6 +5413,53 @@ function VortexWorkspace() {
                       ? `Extensão v${extensionConnectedVersion || EXTENSION_VERSION}`
                       : 'Extensão off'}
                 </span>
+              </button>
+            )}
+            {activeTab === 'dev' && (
+              <DevModelSelector
+                selection={devModelSelection}
+                apiKeys={apiKeys}
+                hasDesktopGeminiKey={desktopAiStudioStatus.hasKey}
+                label={t.devModelLabel}
+                onChange={(next) => {
+                  setDevModelSelection(next);
+                  saveDevModelSelection(next);
+                  if (devRateLimitState) {
+                    const retryPrompt = devRateLimitState.prompt;
+                    const partial = devRateLimitState.partialOutput;
+                    setDevRateLimitState(null);
+                    devAccumulatedRawRef.current = partial;
+                    showToast(`Modelo trocado para ${next.model}. Retomando seu trabalho...`);
+                    window.setTimeout(() => {
+                      void sendMessageCoreRef.current?.(retryPrompt);
+                    }, 120);
+                  }
+                }}
+                onMissingKey={(provider, modelId, modelLabel, hasVision) => {
+                  setQuickKeyPrompt({
+                    open: true,
+                    provider,
+                    modelId,
+                    modelName: modelLabel,
+                    hasVision,
+                  });
+                }}
+              />
+            )}
+            {activeTab === 'dev' && devReadOnlySession && (
+              <button
+                type="button"
+                onClick={() => {
+                  devReadOnlySessionRef.current = false;
+                  setDevReadOnlySession(false);
+                  void window.vortexDesktop?.devSetReadOnlySession?.(false);
+                  showToast('Permissão de leitura da sessão revogada.');
+                }}
+                title="Clique para revogar a permissão de leitura nesta sessão"
+                className="hidden items-center gap-1 rounded-lg border border-[#2B4E6B] bg-[#101C28] px-2.5 py-1 text-[11px] font-medium text-[#7DD3FC] hover:bg-[#172838] whitespace-nowrap shrink-0 lg:inline-flex"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>{t.devReadOnlyActive}</span>
               </button>
             )}
             {activeTab === 'dev' && devProject && (
@@ -4874,6 +5841,16 @@ function VortexWorkspace() {
                                       <span>{t.devFixButton}</span>
                                     </button>
                                   )}
+                                  {devUndoCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleUndoDevChanges()}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#2D313B] bg-[#1C1F26] px-3 py-2 text-xs font-medium text-[#E4E7EC] transition-colors hover:bg-[#252932] hover:text-white"
+                                    >
+                                      <Undo2 className="h-3.5 w-3.5" />
+                                      <span>{t.devUndoButton}</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => void handleDownloadDevZip()}
@@ -5164,11 +6141,31 @@ function VortexWorkspace() {
                               </div>
                               {msg.actionStatus === 'running' && actionLiveProgress && (
                                 <div className="border-t border-[#22252C] bg-[#0D0E11] px-3.5 py-2.5">
+                                  {actionLiveProgress.cwd && (
+                                    <p className="mb-1 truncate font-mono text-[10.5px] text-[#7E8794]">
+                                      {t.permFolderLabel}: {actionLiveProgress.cwd}
+                                    </p>
+                                  )}
                                   {actionLiveProgress.requiresUac && (
                                     <p className="mb-1.5 text-[11px] font-medium text-[#FCD34D]">
                                       UAC do Windows ativo apenas para esta tarefa — se o aviso aparecer, autorize no Windows.
                                     </p>
                                   )}
+                                  {typeof actionLiveProgress.downloadPercent === 'number' &&
+                                    actionLiveProgress.downloadPercent > 0 && (
+                                      <div className="mb-2">
+                                        <div className="mb-1 flex items-center justify-between text-[10.5px] text-[#9AA2AE]">
+                                          <span>Progresso do download</span>
+                                          <span className="font-mono tabular-nums">{actionLiveProgress.downloadPercent}%</span>
+                                        </div>
+                                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1E222A]">
+                                          <div
+                                            className="h-full rounded-full bg-[#E53935] transition-all duration-200"
+                                            style={{ width: `${Math.min(100, Math.max(0, actionLiveProgress.downloadPercent))}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    )}
                                   <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-[#A8B0BD]">
                                     {actionLiveProgress.outputTail || 'Aguardando saída do processo...'}
                                   </pre>
@@ -5215,6 +6212,76 @@ function VortexWorkspace() {
                 >
                   <X className="h-4 w-4" />
                 </button>
+              </div>
+            )}
+
+            {activeTab === 'dev' && devRateLimitState && (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">
+                    Limite atingido em <span className="font-mono">{devRateLimitState.model}</span> (429) — aguardando{' '}
+                    <span className="font-semibold tabular-nums">{devRateLimitState.remainingSec}s</span> para retomar sem perder seu trabalho.
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-amber-200/80">
+                    Você também pode trocar de modelo no seletor acima para continuar agora.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const retryPrompt = devRateLimitState.prompt;
+                      const partial = devRateLimitState.partialOutput;
+                      setDevRateLimitState(null);
+                      devAccumulatedRawRef.current = partial;
+                      void sendMessageCoreRef.current?.(retryPrompt);
+                    }}
+                    className="rounded-lg bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-semibold text-amber-50 transition-colors hover:bg-amber-500/35"
+                  >
+                    Retomar agora
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDevRateLimitState(null);
+                      void handleStopEverything();
+                    }}
+                    className="rounded-lg bg-[#E53935] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#DC2626]"
+                  >
+                    Parar
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'dev' && !devRateLimitState && devSavedProgress && !sending && (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#2B3342] bg-[#14171D] px-3.5 py-2 text-xs text-[#C8CDD6]">
+                <div className="min-w-0 flex-1 truncate">
+                  <span className="font-medium text-white">Progresso salvo:</span>{' '}
+                  <span className="text-[#9AA2AE]">{devSavedProgress.pendingStage}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const resumeText = `Retome exatamente de onde paramos (${devSavedProgress.pendingStage}) sem repetir arquivos já concluídos.`;
+                      if (activeConvId) persistDevStageProgress(activeConvId, null);
+                      void sendMessageCoreRef.current?.(resumeText);
+                    }}
+                    className="rounded-lg border border-[#3B4252] bg-[#1E222B] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#282D38]"
+                  >
+                    Continuar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeConvId) persistDevStageProgress(activeConvId, null);
+                    }}
+                    className="text-[11px] text-[#7E8794] hover:text-white"
+                  >
+                    Dispensar
+                  </button>
+                </div>
               </div>
             )}
 
@@ -5339,12 +6406,14 @@ function VortexWorkspace() {
                     disabled={
                       !sending &&
                       !runningActionId &&
+                      !devRateLimitState &&
                       musicStatusLabel !== 'Procurando...' &&
                       devRunState.status !== 'running'
                     }
                     className={`flex h-9 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
                       sending ||
                       runningActionId ||
+                      devRateLimitState ||
                       musicStatusLabel === 'Procurando...' ||
                       devRunState.status === 'running'
                         ? 'bg-[#E53935] text-white hover:bg-[#DC2626]'
@@ -5396,6 +6465,8 @@ function VortexWorkspace() {
                 onStopRun={() => void handleStopDevRun()}
                 onClearConsole={handleClearDevConsole}
                 onFixRunError={handleFixDevRunError}
+                undoCount={devUndoCount}
+                onUndo={() => void handleUndoDevChanges()}
                 onClosePanel={() => setDevPanelOpen(false)}
               />
             </div>
@@ -5410,13 +6481,17 @@ function VortexWorkspace() {
         initialY={profile.floatingPanelY}
         hasVision={profile.activeModelHasVision}
         liveScreenActive={liveScreenActive}
+        voiceStatus={bgVoiceStatus}
+        audioLevel={bgVoiceLevel}
+        statusNote={bgVoiceNote}
         groqApiKey={apiKeys.groq?.apiKey || ''}
         geminiApiKey={apiKeys.gemini_voice?.apiKey || ''}
         hasGeminiKey={Boolean(apiKeys.gemini_voice?.apiKey || desktopAiStudioStatus.hasKey)}
         preferredSttProvider={profile.activeProvider === 'groq' ? 'groq' : 'gemini'}
         onMoveEnd={(x, y) => void handleUpdateProfile({ floatingPanelX: x, floatingPanelY: y })}
         onClose={() => void handleUpdateProfile({ floatingPanelEnabled: false })}
-        onQuickVoiceSend={(text) => void sendMessageCore(text)}
+        onCancelVoice={handleCancelBackgroundVoice}
+        onQuickVoiceSend={(text) => void sendMessageCore(text, { backgroundVoice: true })}
         onToggleLiveScreen={handleToggleLiveScreen}
       />
 
@@ -5442,6 +6517,8 @@ function VortexWorkspace() {
         musicContext={{
           ...(currentMusicState || {}),
           preferredPlatform: preferredMusicPlatform,
+          activePlatform: activeMusicPlatform || undefined,
+          recentTracks: recentTracks.slice(0, 20).map((r) => r.title),
         }}
         recentMessages={messages.slice(-8).map((m) => ({
           role: m.role,
@@ -5481,7 +6558,7 @@ function VortexWorkspace() {
         open={createProjectModalOpen}
         language={language}
         onCancel={() => setCreateProjectModalOpen(false)}
-        onCreate={(name) => void handleCreateWebProject(name)}
+        onCreate={(name, templateId) => void handleCreateWebProject(name, templateId)}
       />
 
       <ConfirmRunModal
@@ -5563,11 +6640,45 @@ function VortexWorkspace() {
         onCheckExtensionStatus={checkExtensionStatus}
         preferredMusicPlatform={preferredMusicPlatform}
         onChangePreferredMusicPlatform={handleChangePreferredMusicPlatform}
+        spotifyStatus={spotifyStatus}
+        spotifyBusy={spotifyBusy}
+        onSpotifyLogin={handleSpotifyLogin}
+        onSpotifyLogout={handleSpotifyLogout}
         language={language}
         onChangeLanguage={handleChangeLanguage}
         desktopAiStudioStatus={desktopAiStudioStatus}
         onVerifyDesktopAiStudioKey={handleVerifyDesktopAiStudioKey}
         onRemoveDesktopAiStudioKey={handleRemoveDesktopAiStudioKey}
+      />
+
+      <QuickApiKeyModal
+        open={Boolean(quickKeyPrompt?.open)}
+        provider={quickKeyPrompt?.provider || null}
+        modelName={quickKeyPrompt?.modelName}
+        onClose={() => setQuickKeyPrompt(null)}
+        onSaveKey={handleSaveApiKey}
+        onVerified={(provider, modelId) => {
+          if (provider === 'free_gemini') {
+            void refreshDesktopAiStudioStatus();
+          }
+          if (modelId) {
+            const nextSel: DevModelSelection = {
+              provider,
+              model: modelId,
+              hasVision: quickKeyPrompt?.hasVision ?? true,
+            };
+            setDevModelSelection(nextSel);
+            saveDevModelSelection(nextSel);
+          }
+          const toResume = quickKeyPrompt?.resumePrompt;
+          setQuickKeyPrompt(null);
+          showToast('Chave verificada e pronta para uso!');
+          if (toResume) {
+            window.setTimeout(() => {
+              void sendMessageCoreRef.current?.(toResume);
+            }, 150);
+          }
+        }}
       />
 
       {toast && (

@@ -7,12 +7,20 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
   openApp: (target) => ipcRenderer.invoke('vortex:open-app', target),
   closeApp: (name) => ipcRenderer.invoke('vortex:close-app', name),
   systemPower: (mode) => ipcRenderer.invoke('vortex:system-power', mode),
-  openExternal: (url) => ipcRenderer.invoke('vortex:open-external', url),
+  openExternal: (url, options) => ipcRenderer.invoke('vortex:open-external', url, options),
   captureScreen: () => ipcRenderer.invoke('vortex:capture-screen'),
   sendBrowserCommand: (payload) => ipcRenderer.invoke('vortex:browser-command', payload),
   playMusic: (input) => ipcRenderer.invoke('vortex:music-play', input),
   musicControl: (action) => ipcRenderer.invoke('vortex:music-control', action),
   getMusicState: () => ipcRenderer.invoke('vortex:music-state'),
+  spotifyStatus: () => ipcRenderer.invoke('vortex:spotify-status'),
+  spotifyLogin: () => ipcRenderer.invoke('vortex:spotify-login'),
+  spotifyLogout: () => ipcRenderer.invoke('vortex:spotify-logout'),
+  onSpotifyAuthChange: (callback) => {
+    const handler = (_evt, status) => callback(status);
+    ipcRenderer.on('vortex:spotify-auth-changed', handler);
+    return () => ipcRenderer.removeListener('vortex:spotify-auth-changed', handler);
+  },
   setFloatingPanel: (enabled) => ipcRenderer.invoke('vortex:set-floating', enabled),
   setBackgroundMode: (enabled) => ipcRenderer.invoke('vortex:set-background', enabled),
   setAuthState: (signedIn) => ipcRenderer.invoke('vortex:set-auth-state', signedIn),
@@ -32,6 +40,9 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
   verifyAndSaveAiStudioKey: (apiKey) =>
     ipcRenderer.invoke('vortex:ai-studio-key-verify-and-save', apiKey),
   removeAiStudioKey: () => ipcRenderer.invoke('vortex:ai-studio-key-remove'),
+  listProviderKeys: () => ipcRenderer.invoke('vortex:provider-key-list'),
+  saveProviderKey: (payload) => ipcRenderer.invoke('vortex:provider-key-save', payload),
+  removeProviderKey: (providerId) => ipcRenderer.invoke('vortex:provider-key-remove', providerId),
   applyWindowsCursor: (curBase64, cursorId) =>
     ipcRenderer.invoke('vortex:apply-windows-cursor', curBase64, cursorId),
   restoreWindowsCursor: () => ipcRenderer.invoke('vortex:restore-windows-cursor'),
@@ -58,6 +69,10 @@ contextBridge.exposeInMainWorld('vortexDesktop', {
     ipcRenderer.on('vortex:action-history-updated', handler);
     return () => ipcRenderer.removeListener('vortex:action-history-updated', handler);
   },
+  devSetReadOnlySession: (enabled) => ipcRenderer.invoke('vortex:dev-set-readonly-session', enabled),
+  devVerifySignature: (filePath) => ipcRenderer.invoke('vortex:dev-verify-signature', filePath),
+  devDownloadOfficialInstaller: (input) =>
+    ipcRenderer.invoke('vortex:dev-download-official-installer', input),
   alarmCreate: (input) => ipcRenderer.invoke('vortex:alarm-create', input),
   alarmList: () => ipcRenderer.invoke('vortex:alarm-list'),
   alarmDelete: (query) => ipcRenderer.invoke('vortex:alarm-delete', query),

@@ -45,6 +45,8 @@ interface VoiceCallModalProps {
     source?: string;
     playing?: boolean;
     preferredPlatform?: string;
+    activePlatform?: string;
+    recentTracks?: string[];
   };
   recentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
   onSendVoiceMessage: (transcript: string) => Promise<void>;

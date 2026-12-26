@@ -1,6 +1,7 @@
 import React from 'react';
 import { ExternalLink, Globe } from 'lucide-react';
 import { CodeBlock } from './CodeBlock';
+import { isHttpsUrl, openExternalHttps } from '../lib/officialLinks';
 
 interface MessageContentProps {
   content: string;
@@ -43,12 +44,22 @@ function renderInline(line: string): React.ReactNode[] {
   return parts.map((part, idx) => {
     const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
     if (linkMatch) {
+      const targetUrl = linkMatch[2];
+      if (!isHttpsUrl(targetUrl)) {
+        return <span key={idx}>{linkMatch[1]}</span>;
+      }
       return (
         <a
           key={idx}
-          href={linkMatch[2]}
+          href={targetUrl}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={(e) => {
+            if (window.vortexDesktop?.isDesktop) {
+              e.preventDefault();
+              void openExternalHttps(targetUrl);
+            }
+          }}
           className="inline-flex items-center gap-0.5 text-[#F87171] underline decoration-[#F87171]/40 underline-offset-2 hover:text-[#FCA5A5]"
         >
           <span>{linkMatch[1]}</span>
@@ -177,12 +188,18 @@ export const MessageContent: React.FC<MessageContentProps> = ({ content, sources
             <span>Fontes consultadas na internet</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {sources.map((src, idx) => (
+            {sources.filter((src) => isHttpsUrl(src.url)).map((src, idx) => (
               <a
                 key={`${src.url}_${idx}`}
                 href={src.url}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (window.vortexDesktop?.isDesktop) {
+                    e.preventDefault();
+                    void openExternalHttps(src.url);
+                  }
+                }}
                 className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-[#2B2F39] bg-[#191B21] px-2.5 py-1 text-[11px] text-[#C8CDD6] transition-colors hover:border-[#3E4352] hover:text-white"
                 title={src.title || src.url}
               >

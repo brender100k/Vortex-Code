@@ -1,13 +1,23 @@
-import type { MusicControlAction, MusicTimingStep, VortexAction } from '../types/vortex';
-import { formatMusicControlReply } from './musicCommands';
+import {
+  EXTENSION_VERSION,
+  type MusicControlAction,
+  type MusicPlatform,
+  type MusicTimingStep,
+  type VortexAction,
+} from '../types/vortex';
+import { formatMusicControlReply, MUSIC_PLATFORM_LABELS } from './musicCommands';
 
 export interface ActionExecutionResult {
   ok: boolean;
   summary: string;
   dataUrl?: string;
-  source?: 'spotify' | 'youtube' | 'none';
-  fallbackFrom?: 'spotify';
+  source?: MusicPlatform | 'none';
+  fallbackFrom?: MusicPlatform;
   spotifyReason?: string;
+  canAskSwitch?: boolean;
+  requiresPremium?: boolean;
+  noActiveDevice?: boolean;
+  via?: 'extension' | 'spotify_api';
   title?: string;
   artist?: string;
   playing?: boolean;
@@ -160,7 +170,10 @@ export async function captureScreenImage(): Promise<{
   }
 }
 
-export async function executeVortexAction(action: VortexAction): Promise<ActionExecutionResult> {
+export async function executeVortexAction(
+  action: VortexAction,
+  options?: { excludeTracks?: string[]; preferredPlatform?: MusicPlatform | 'ask'; activePlatform?: MusicPlatform | null }
+): Promise<ActionExecutionResult> {
   const desktop = window.vortexDesktop;
 
   const openUrl = async (url: string) => {
@@ -255,127 +268,133 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
       ok: false,
       source: 'none',
       isMusicAction: true,
-      summary: 'Controles de música funcionam no Vortex Code desktop com a extensão v1.3.0.',
+      summary: `Controles de música funcionam no Vortex Code desktop com a extensão v${EXTENSION_VERSION}.`,
     };
+  }
+
+  const buildPlatformSearchUrl = (platform: MusicPlatform, query: string): string => {
+    if (/^https?:\/\//i.test(query)) return query;
+    const enc = encodeURIComponent(query);
+    if (platform === 'spotify') return `https://open.spotify.com/search/${enc}`;
+    if (platform === 'youtube_music') return `https://music.youtube.com/search?q=${enc}`;
+    if (platform === 'deezer') return `https://www.deezer.com/search/${enc}`;
+    if (platform === 'soundcloud') return `https://soundcloud.com/search?q=${enc}`;
+    return `https://www.youtube.com/results?search_query=${enc}`;
+  };
+
+  const playOnPlatform = async (
+    platform: MusicPlatform,
+    query: string
+  ): Promise<ActionExecutionResult> => {
+    const labelPlat = MUSIC_PLATFORM_LABELS[platform] || platform;
+    const cleanQuery = String(query || '').trim();
+    if (!cleanQuery) {
+      return {
+        ok: false,
+        source: 'none',
+        isMusicAction: true,
+        summary: 'Diga o nome da música ou artista, senhor.',
+      };
+    }
+
+    if (desktop?.isDesktop && desktop.playMusic) {
+      const res = await desktop.playMusic({
+        platform,
+        query: cleanQuery,
+        excludeTracks: options?.excludeTracks,
+      });
+      if (res.ok && res.confirmed) {
+        const title = res.title || cleanQuery;
+        const viaNote = res.via === 'spotify_api' ? ' (via API oficial)' : '';
+        return {
+          ok: true,
+          source: platform,
+          via: res.via,
+          title,
+          artist: res.artist,
+          playing: true,
+          timings: res.timings,
+          isMusicAction: true,
+          summary: `Tocando **${title}**${res.artist ? ` — ${res.artist}` : ''} no ${labelPlat}${viaNote}.`,
+        };
+      }
+      return {
+        ok: false,
+        source: 'none',
+        playing: false,
+        canAskSwitch: Boolean(res.canAskSwitch ?? true),
+        requiresPremium: Boolean(res.requiresPremium),
+        noActiveDevice: Boolean(res.noActiveDevice),
+        timings: res.timings,
+        isMusicAction: true,
+        summary:
+          res.error ||
+          `Não consegui confirmar "${cleanQuery}" no ${labelPlat}. Confira se a extensão v${EXTENSION_VERSION} está conectada.`,
+      };
+    }
+
+    await openUrl(buildPlatformSearchUrl(platform, cleanQuery));
+    return {
+      ok: false,
+      source: 'none',
+      isMusicAction: true,
+      summary: `Abri "${cleanQuery}" no ${labelPlat}. Para dar play e confirmar, use o app desktop com a extensão v${EXTENSION_VERSION}.`,
+    };
+  };
+
+  if (action.type === 'play_music') {
+    let query = String(action.payload || '').trim();
+    let parsedPlat: MusicPlatform | null = null;
+    try {
+      const parsed = JSON.parse(query) as { query?: string; platform?: string };
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.query === 'string') query = parsed.query.trim();
+        const rp = String(parsed.platform || '').trim();
+        if (
+          rp === 'spotify' ||
+          rp === 'youtube' ||
+          rp === 'youtube_music' ||
+          rp === 'deezer' ||
+          rp === 'soundcloud'
+        ) {
+          parsedPlat = rp;
+        }
+      }
+    } catch {
+      // plain query string
+    }
+    const targetPlat =
+      parsedPlat ||
+      (options?.activePlatform ?? null) ||
+      (options?.preferredPlatform && options.preferredPlatform !== 'ask'
+        ? options.preferredPlatform
+        : null);
+    if (!targetPlat) {
+      return {
+        ok: false,
+        source: 'none',
+        isMusicAction: true,
+        summary:
+          'Em qual plataforma deseja ouvir: Spotify, YouTube, YouTube Music, Deezer ou SoundCloud?',
+      };
+    }
+    return playOnPlatform(targetPlat, query);
   }
 
   if (action.type === 'youtube_play') {
-    const isUrl = /^https?:\/\//i.test(action.payload);
-    const url = isUrl
-      ? action.payload
-      : `https://www.youtube.com/results?search_query=${encodeURIComponent(action.payload)}`;
-
-    if (desktop?.isDesktop && desktop.playMusic) {
-      const res = await desktop.playMusic({ platform: 'youtube', query: action.payload });
-      if (res.ok && res.confirmed) {
-        const label = res.title || action.payload;
-        return {
-          ok: true,
-          source: 'youtube',
-          title: label,
-          artist: res.artist,
-          playing: true,
-          timings: res.timings,
-          isMusicAction: true,
-          summary: `Tocando **${label}** no YouTube.`,
-        };
-      }
-      return {
-        ok: false,
-        source: 'none',
-        playing: false,
-        timings: res.timings,
-        isMusicAction: true,
-        summary:
-          res.error ||
-          `Não consegui confirmar "${action.payload}" no YouTube. Confira se a extensão v1.3.0 está conectada.`,
-      };
-    }
-
-    if (desktop?.isDesktop) {
-      const ext = await desktop.sendBrowserCommand({ type: 'youtube_play', query: action.payload });
-      if (ext.ok && ext.confirmed) {
-        return {
-          ok: true,
-          source: 'youtube',
-          title: ext.title || action.payload,
-          playing: true,
-          isMusicAction: true,
-          summary: `Tocando **${ext.title || action.payload}** no YouTube.`,
-        };
-      }
-      return {
-        ok: false,
-        source: 'none',
-        playing: false,
-        isMusicAction: true,
-        summary: ext.error || ext.message || 'Não consegui confirmar o play no YouTube.',
-      };
-    }
-
-    await openUrl(url);
-    return {
-      ok: false,
-      source: 'none',
-      isMusicAction: true,
-      summary: `Abri "${action.payload}" no YouTube. Para confirmar o play automático, use o app desktop com a extensão v1.3.0.`,
-    };
+    return playOnPlatform('youtube', action.payload);
   }
-
   if (action.type === 'spotify_play') {
-    const isUrl = /^https?:\/\//i.test(action.payload);
-    const webUrl = isUrl
-      ? action.payload
-      : `https://open.spotify.com/search/${encodeURIComponent(action.payload)}`;
-
-    if (desktop?.isDesktop && desktop.playMusic) {
-      const res = await desktop.playMusic({ platform: 'spotify', query: action.payload });
-      if (res.ok && res.confirmed) {
-        const label = res.title || action.payload;
-        if (res.source === 'youtube' && res.fallbackFrom === 'spotify') {
-          return {
-            ok: true,
-            source: 'youtube',
-            fallbackFrom: 'spotify',
-            spotifyReason: res.spotifyReason,
-            title: label,
-            artist: res.artist,
-            playing: true,
-            timings: res.timings,
-            isMusicAction: true,
-            summary: `Spotify indisponível (${res.spotifyReason || 'falha ao iniciar'}). Tocando **${label}** no YouTube (mesma aba).`,
-          };
-        }
-        return {
-          ok: true,
-          source: 'spotify',
-          title: label,
-          artist: res.artist,
-          playing: true,
-          timings: res.timings,
-          isMusicAction: true,
-          summary: `Tocando **${label}** no Spotify Web.`,
-        };
-      }
-      return {
-        ok: false,
-        source: 'none',
-        playing: false,
-        timings: res.timings,
-        isMusicAction: true,
-        summary:
-          res.error ||
-          `Não consegui tocar "${action.payload}" no Spotify Web nem no YouTube.`,
-      };
-    }
-
-    await openUrl(webUrl);
-    return {
-      ok: false,
-      source: 'none',
-      isMusicAction: true,
-      summary: `Abri "${action.payload}" no Spotify Web. Para dar play e confirmar, use o app desktop com a extensão v1.3.0.`,
-    };
+    return playOnPlatform('spotify', action.payload);
+  }
+  if (action.type === 'youtube_music_play') {
+    return playOnPlatform('youtube_music', action.payload);
+  }
+  if (action.type === 'deezer_play') {
+    return playOnPlatform('deezer', action.payload);
+  }
+  if (action.type === 'soundcloud_play') {
+    return playOnPlatform('soundcloud', action.payload);
   }
 
   if (action.type === 'run_command' || action.type === 'powershell') {
@@ -444,7 +463,7 @@ export async function executeVortexAction(action: VortexAction): Promise<ActionE
     }
     return {
       ok: true,
-      summary: 'Instale ou recarregue a extensão v1.3.0 no Opera GX, Chrome, Edge ou Brave e abra o Vortex Code desktop.',
+      summary: `Instale ou recarregue a extensão v${EXTENSION_VERSION} no Opera GX, Chrome, Edge ou Brave e abra o Vortex Code desktop.`,
     };
   }
 

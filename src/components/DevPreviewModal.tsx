@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Download,
   ExternalLink,
   Images,
   Loader2,
   Monitor,
+  MousePointerClick,
   PackageCheck,
   RefreshCw,
   ShieldCheck,
@@ -70,12 +72,24 @@ export const DevPreviewModal: React.FC<DevPreviewModalProps> = ({
   const t = getTranslations(language);
   const [viewport, setViewport] = useState<'desktop' | 'mobile' | 'screenshots'>('desktop');
   const [runtimeError, setRuntimeError] = useState('');
+  const [auditing, setAuditing] = useState(false);
+  const [auditReport, setAuditReport] = useState<{
+    testedButtons: number;
+    testedLinks: number;
+    brokenLinks: string[];
+    brokenImages: string[];
+    consoleErrors: string[];
+    overflow: boolean;
+    whiteScreen: boolean;
+  } | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   const hasScreenshots = Boolean(desktopScreenshot || mobileScreenshot);
 
   useEffect(() => {
     setRuntimeError('');
+    setAuditReport(null);
+    setAuditing(false);
   }, [html, open]);
 
   useEffect(() => {
@@ -100,6 +114,17 @@ export const DevPreviewModal: React.FC<DevPreviewModalProps> = ({
         data.message.trim()
       ) {
         setRuntimeError(formatCompileErrorPt(data.message));
+      } else if (data && typeof data === 'object' && data.type === 'vortex-preview-audit-result') {
+        setAuditing(false);
+        setAuditReport({
+          testedButtons: Number(data.testedButtons || 0),
+          testedLinks: Number(data.testedLinks || 0),
+          brokenLinks: Array.isArray(data.brokenLinks) ? data.brokenLinks : [],
+          brokenImages: Array.isArray(data.brokenImages) ? data.brokenImages : [],
+          consoleErrors: Array.isArray(data.consoleErrors) ? data.consoleErrors : [],
+          overflow: Boolean(data.overflow),
+          whiteScreen: Boolean(data.whiteScreen),
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -114,6 +139,36 @@ export const DevPreviewModal: React.FC<DevPreviewModalProps> = ({
 
   const activeError = compileError || runtimeError;
   const serverRunning = Boolean(previewServerStatus?.running && previewServerStatus?.url);
+
+  const handleRunInteractiveAudit = () => {
+    if (!iframeRef.current?.contentWindow || compiling || compileError || viewport === 'screenshots') return;
+    setAuditing(true);
+    try {
+      iframeRef.current.contentWindow.postMessage({ type: 'vortex-preview-audit-request' }, '*');
+      window.setTimeout(() => setAuditing(false), 3000);
+    } catch {
+      setAuditing(false);
+    }
+  };
+
+  const auditIssueCount = auditReport
+    ? auditReport.brokenLinks.length +
+      auditReport.brokenImages.length +
+      auditReport.consoleErrors.length +
+      (auditReport.overflow ? 1 : 0) +
+      (auditReport.whiteScreen ? 1 : 0)
+    : 0;
+
+  const buildAuditFixSummary = () => {
+    if (!auditReport) return '';
+    const items: string[] = [];
+    if (auditReport.whiteScreen) items.push('Tela branca detectada.');
+    if (auditReport.overflow) items.push('Rolagem horizontal indesejada detectada.');
+    for (const e of auditReport.consoleErrors) items.push(`Erro no console: ${e}`);
+    for (const l of auditReport.brokenLinks) items.push(`Link/botão com problema: ${l}`);
+    for (const img of auditReport.brokenImages) items.push(`Imagem quebrada: ${img}`);
+    return items.join('\n');
+  };
 
   return (
     <div
@@ -210,6 +265,21 @@ export const DevPreviewModal: React.FC<DevPreviewModalProps> = ({
               </button>
             )
           )}
+          {!compileError && !compiling && html && viewport !== 'screenshots' && (
+            <button
+              type="button"
+              onClick={handleRunInteractiveAudit}
+              disabled={auditing}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D36] bg-[#181A20] px-2.5 text-xs font-medium text-[#D0D5DD] transition-colors hover:bg-[#22252E] hover:text-white disabled:opacity-40 whitespace-nowrap"
+            >
+              {auditing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <MousePointerClick className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">{t.devTestButtonsBtn}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRecompile}
@@ -254,6 +324,40 @@ export const DevPreviewModal: React.FC<DevPreviewModalProps> = ({
             <Sparkles className="h-3.5 w-3.5" />
             <span>{t.devFixButton}</span>
           </button>
+        </div>
+      )}
+
+      {/* Interactive audit report strip */}
+      {!compileError && auditReport && (
+        <div
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs ${
+            auditIssueCount > 0
+              ? 'border-[#5B4523] bg-[#211A12] text-[#FDE68A]'
+              : 'border-[#1E3A28] bg-[#111D15] text-[#BBF7D0]'
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            {auditIssueCount > 0 ? (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#FBBF24]" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4ADE80]" />
+            )}
+            <span className="truncate">
+              {auditIssueCount > 0
+                ? `${t.devAuditIssues(auditIssueCount)} (${auditReport.testedButtons}b/${auditReport.testedLinks}l)`
+                : t.devAuditOk(auditReport.testedButtons, auditReport.testedLinks)}
+            </span>
+          </span>
+          {auditIssueCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onFixError(buildAuditFixSummary())}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#E53935] px-3 py-1 text-xs font-medium text-white hover:bg-[#DC2626]"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{t.devFixButton}</span>
+            </button>
+          )}
         </div>
       )}
 

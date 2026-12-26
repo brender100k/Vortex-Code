@@ -21,7 +21,7 @@ import { getTranslations, type AppLanguage } from '../lib/i18n';
 interface PermissionModalProps {
   action: VortexAction | null;
   language?: AppLanguage;
-  onDecision: (decision: 'always' | 'once' | 'deny', reason?: string) => void;
+  onDecision: (decision: 'always' | 'once' | 'session_read' | 'deny', reason?: string) => void;
 }
 
 const POWER_CONFIRM_SECONDS = 30;
@@ -95,6 +95,18 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, langua
   const progressPct = Math.max(0, Math.min(100, (secondsLeft / POWER_CONFIRM_SECONDS) * 100));
   const safety = action.safety;
   const needsUac = Boolean(action.requiresUac || safety?.needsUac);
+  const canAllowReadSession = Boolean(
+    isRunCommand &&
+      safety?.isReadOnly &&
+      !safety?.requiresAlwaysConfirm &&
+      !needsUac
+  );
+  const formattedSize =
+    typeof action.sizeBytes === 'number' && action.sizeBytes > 0
+      ? action.sizeBytes >= 1024 * 1024
+        ? `${(action.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.max(1, Math.round(action.sizeBytes / 1024))} KB`
+      : '';
 
   return (
     <div
@@ -170,8 +182,41 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, langua
               <span className="text-[11px] text-[#7DD3FC]">Programa: {action.installTarget}</span>
             )}
           </div>
-          {action.description && (
-            <p className="mt-1 text-xs text-[#9AA2AE]">{action.description}</p>
+          {(action.cwd || action.reason || action.description || action.source || formattedSize || action.signatureStatus) && (
+            <div className="mt-2.5 space-y-1.5 rounded-lg border border-[#22252D] bg-[#14161B] px-3 py-2 text-[11.5px]">
+              {action.cwd && (
+                <p className="break-all text-[#C8CDD6]">
+                  <span className="font-semibold text-[#8E96A4]">{t.permFolderLabel}: </span>
+                  <span className="font-mono text-[#E4E7EC]">{action.cwd}</span>
+                </p>
+              )}
+              {(action.reason || action.description) && (
+                <p className="text-[#C8CDD6]">
+                  <span className="font-semibold text-[#8E96A4]">{t.permReasonLabel}: </span>
+                  {action.reason || action.description}
+                </p>
+              )}
+              {action.source && (
+                <p className="break-all text-[#C8CDD6]">
+                  <span className="font-semibold text-[#8E96A4]">{t.permSourceLabel}: </span>
+                  <span className="text-[#7DD3FC]">{action.source}</span>
+                </p>
+              )}
+              {formattedSize && (
+                <p className="text-[#C8CDD6]">
+                  <span className="font-semibold text-[#8E96A4]">{t.permSizeLabel}: </span>
+                  {formattedSize}
+                </p>
+              )}
+              {action.signatureStatus && (
+                <p className="text-[#C8CDD6]">
+                  <span className="font-semibold text-[#8E96A4]">{t.permSignatureLabel}: </span>
+                  <span className={action.signatureStatus === 'Valid' ? 'text-[#86EFAC]' : 'text-[#FCA5A5]'}>
+                    {action.signatureStatus === 'Valid' ? 'Válida (Authenticode)' : action.signatureStatus}
+                  </span>
+                </p>
+              )}
+            </div>
           )}
           <pre className="mt-2.5 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[#E4E7EC]">
             {action.payload}
@@ -263,15 +308,28 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, langua
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#E53935] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#DC2626]"
               >
                 <Play className="h-4 w-4" />
-                <span>{t.permRunNow}</span>
+                <span>{t.permAllowBtn}</span>
               </button>
               <button
                 type="button"
+                disabled={!canAllowReadSession}
+                onClick={() => onDecision('session_read')}
+                title={!canAllowReadSession ? t.permAlwaysConfirmNote : undefined}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#323640] bg-[#1E2026] px-4 py-2.5 text-sm font-medium text-[#DCE0E8] transition-colors hover:bg-[#272A32] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ShieldCheck className="h-4 w-4 text-[#7DD3FC]" />
+                <span>{t.permAllowReadSession}</span>
+              </button>
+              {!canAllowReadSession && (
+                <p className="text-center text-[11px] text-[#8E96A4]">{t.permAlwaysConfirmNote}</p>
+              )}
+              <button
+                type="button"
                 onClick={() => onDecision('deny')}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#323640] bg-[#1E2026] px-4 py-2.5 text-sm font-medium text-[#E4E7EC] transition-colors hover:bg-[#272A32]"
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#3A2224] bg-[#1A1214] px-4 py-2.5 text-sm font-medium text-[#FCA5A5] transition-colors hover:bg-[#271619]"
               >
                 <X className="h-4 w-4" />
-                <span>{t.cancel}</span>
+                <span>{t.permDeny}</span>
               </button>
             </>
           ) : (

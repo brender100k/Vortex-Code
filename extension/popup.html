@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <style>
-    body { width: 296px; margin: 0; padding: 14px; font-family: system-ui, -apple-system, sans-serif; background: #0f1012; color: #f2f3f5; }
+    body { width: 310px; margin: 0; padding: 14px; font-family: system-ui, -apple-system, sans-serif; background: #0f1012; color: #f2f3f5; }
     .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
     h1 { font-size: 13.5px; margin: 0; font-weight: 600; }
     .ver { font-size: 11px; color: #9aa2ae; font-family: monospace; background: #1c1e24; padding: 2px 6px; border-radius: 6px; border: 1px solid #2b2e37; }
@@ -17,17 +17,17 @@
     .hint { font-size: 11px; color: #8c94a0; margin-top: 6px; line-height: 1.4; }
     .track { font-size: 11.5px; color: #e4e7ec; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-bottom: 8px; }
-    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
-    button { width: 100%; padding: 7px 8px; border: 1px solid #30343e; border-radius: 8px; background: #1c1e24; color: #f2f3f5; cursor: pointer; font-size: 11.5px; font-weight: 500; }
+    .row5 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+    button { width: 100%; padding: 7px 6px; border: 1px solid #30343e; border-radius: 8px; background: #1c1e24; color: #f2f3f5; cursor: pointer; font-size: 11px; font-weight: 500; }
     button:hover { background: #262932; }
-    button.primary { background: #e53935; border-color: #e53935; color: #fff; }
+    button.primary { background: #e53935; border-color: #e53935; color: #fff; font-size: 11.5px; }
     button.primary:hover { background: #dc2626; }
   </style>
 </head>
 <body>
   <div class="top">
     <h1>Vortex Code Bridge</h1>
-    <span id="ver" class="ver">v1.3.0</span>
+    <span id="ver" class="ver">v1.4.0</span>
   </div>
   <div class="card">
     <div id="status" class="status off"><span id="dot" class="dot off"></span><span id="statusText">Verificando conexão...</span></div>
@@ -39,9 +39,12 @@
     <button id="media">Play/Pausa</button>
     <button id="next">Próxima</button>
   </div>
-  <div class="row2">
-    <button id="sp">Spotify Web</button>
+  <div class="row5">
+    <button id="sp">Spotify</button>
     <button id="yt">YouTube</button>
+    <button id="ytm">YT Music</button>
+    <button id="dz">Deezer</button>
+    <button id="sc">SoundCloud</button>
   </div>
   <button id="reconnect" class="primary">Reconectar ao aplicativo</button>
   <script src="popup.js"></script>

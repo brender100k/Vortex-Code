@@ -222,9 +222,13 @@ export interface Translations {
   // Floating panel
   fpDrag: string;
   fpClose: string;
+  fpCancel: string;
   fpLiveActive: string;
   fpTranscribing: string;
   fpRecording: string;
+  fpListening: string;
+  fpThinking: string;
+  fpSpeaking: string;
   fpNoVision: string;
   fpScreenOn: string;
   fpScreenOff: string;
@@ -319,6 +323,16 @@ export interface Translations {
   permExpiresIn: string;
   permCountdownNote: string;
   permRunNow: string;
+  permAllowBtn: string;
+  permAllowReadSession: string;
+  permFolderLabel: string;
+  permReasonLabel: string;
+  permSourceLabel: string;
+  permSizeLabel: string;
+  permSignatureLabel: string;
+  permAlwaysConfirmNote: string;
+  devModelLabel: string;
+  devReadOnlyActive: string;
   permAllowAlways: string;
   permAllowOnce: string;
   permDeny: string;
@@ -414,6 +428,18 @@ export interface Translations {
   devUnknownPackagesNotice: (pkgs: string) => string;
   devPreviewScreenshotsTab: string;
   devReviewScreenshotsLabel: string;
+  devTemplateLabel: string;
+  devUndoButton: string;
+  devUndoSuccess: string;
+  devStageQuestions: string;
+  devStagePlan: string;
+  devStageCode: string;
+  devStageCompile: (attempt: number, max: number) => string;
+  devStageTest: string;
+  devStageReview: string;
+  devTestButtonsBtn: string;
+  devAuditOk: (buttons: number, links: number) => string;
+  devAuditIssues: (count: number) => string;
   // Conversation menu
   convMenuAria: string;
   convPin: string;
@@ -549,12 +575,16 @@ const PT: Translations = {
   recAria: 'Gravador de áudio',
   fpDrag: 'Arraste para mover o painel flutuante',
   fpClose: 'Ocultar painel flutuante',
+  fpCancel: 'Cancelar comando de voz',
   fpLiveActive: 'IA vendo sua tela ao vivo',
   fpTranscribing: 'Transcrevendo...',
-  fpRecording: 'Gravando... clique para enviar',
+  fpRecording: 'Ouvindo... clique para enviar',
+  fpListening: 'Ouvindo',
+  fpThinking: 'Pensando',
+  fpSpeaking: 'Falando',
   fpNoVision: 'Bloqueado: o modelo selecionado não possui visão',
   fpScreenOn: 'Tela ao vivo ATIVA (verde) — clique para parar',
-  fpScreenOff: 'Ativar visão de tela ao vivo para a IA',
+  fpScreenOff: 'Ativar visão da tela ao vivo para a IA',
   settingsTitle: 'Configurações',
   settingsSavedNote: 'Todas as configurações e chaves ficam salvas na sua conta.',
   settingsCloseAria: 'Fechar configurações',
@@ -612,9 +642,9 @@ const PT: Translations = {
   permissionsEmpty: 'Nenhuma permissão permanente salva ainda.',
   permissionsNote: 'Não pergunta novamente até você revogar',
   revoke: 'Revogar',
-  musicPlatformTitle: 'Plataforma de música preferida',
+  musicPlatformTitle: 'Plataforma de música padrão',
   musicPlatformDesc:
-    'Se o Spotify Web não estiver logado ou falhar, o Vortex Code usa o YouTube na mesma aba automaticamente.',
+    'Por padrão o Vortex sempre pergunta onde tocar (Spotify, YouTube, YouTube Music, Deezer ou SoundCloud) e nunca troca de plataforma sem sua autorização.',
   extCheckNow: 'Verificar agora',
   extDownloadZip: 'Baixar',
   extDisconnectedLabel: 'Desconectada',
@@ -661,9 +691,20 @@ const PT: Translations = {
   permCountdownNote:
     'Sem clique em Confirmar, a ação será cancelada automaticamente ao final dos 30 segundos.',
   permRunNow: 'Executar comando agora',
+  permAllowBtn: 'Permitir',
+  permAllowReadSession: 'Permitir leitura nesta sessão',
+  permFolderLabel: 'Pasta',
+  permReasonLabel: 'Motivo',
+  permSourceLabel: 'Origem',
+  permSizeLabel: 'Tamanho',
+  permSignatureLabel: 'Assinatura digital',
+  permAlwaysConfirmNote:
+    'Apagar, instalar, baixar, alterar registro ou usar admin sempre pedem confirmação.',
+  devModelLabel: 'Modelo Dev',
+  devReadOnlyActive: 'Leitura liberada na sessão',
   permAllowAlways: 'Permitir para sempre',
   permAllowOnce: 'Permitir só para agora',
-  permDeny: 'Negar permissão',
+  permDeny: 'Negar',
   providerFree: 'Gratuito',
   tabChatMode: 'Chat',
   tabDevMode: 'Dev',
@@ -770,6 +811,18 @@ const PT: Translations = {
   devUnknownPackagesNotice: (pkgs) => `Pacotes adicionais fora da lista padrão: ${pkgs}. Confirme para instalar.`,
   devPreviewScreenshotsTab: 'Capturas',
   devReviewScreenshotsLabel: 'Revisão visual (Computador e Celular)',
+  devTemplateLabel: 'Base pronta',
+  devUndoButton: 'Desfazer',
+  devUndoSuccess: 'Última alteração desfeita com sucesso.',
+  devStageQuestions: 'Perguntas',
+  devStagePlan: 'Plano',
+  devStageCode: 'Código',
+  devStageCompile: (a, m) => `Compilação (${a}/${m})`,
+  devStageTest: 'Teste de botões e links',
+  devStageReview: 'Revisão visual (PC e celular)',
+  devTestButtonsBtn: 'Testar botões e links',
+  devAuditOk: (b, l) => `${b} botões e ${l} links testados sem erros`,
+  devAuditIssues: (n) => `${n} ${n === 1 ? 'problema encontrado' : 'problemas encontrados'}`,
   convMenuAria: 'Opções da conversa',
   convPin: 'Fixar',
   convUnpin: 'Desafixar',
@@ -904,9 +957,13 @@ const EN: Translations = {
   recAria: 'Audio recorder',
   fpDrag: 'Drag to move floating panel',
   fpClose: 'Hide floating panel',
+  fpCancel: 'Cancel voice request',
   fpLiveActive: 'AI seeing your live screen',
   fpTranscribing: 'Transcribing...',
-  fpRecording: 'Recording... click to send',
+  fpRecording: 'Listening... click to send',
+  fpListening: 'Listening',
+  fpThinking: 'Thinking',
+  fpSpeaking: 'Speaking',
   fpNoVision: 'Locked: selected model does not support vision',
   fpScreenOn: 'Live screen ON (green) — click to stop',
   fpScreenOff: 'Enable live screen vision for AI',
@@ -967,9 +1024,9 @@ const EN: Translations = {
   permissionsEmpty: 'No permanent permissions saved yet.',
   permissionsNote: 'Will not ask again until revoked',
   revoke: 'Revoke',
-  musicPlatformTitle: 'Preferred music platform',
+  musicPlatformTitle: 'Default music platform',
   musicPlatformDesc:
-    'If Spotify Web is not signed in or fails, Vortex Code automatically falls back to YouTube in the same tab.',
+    'By default Vortex always asks where to play (Spotify, YouTube, YouTube Music, Deezer or SoundCloud) and never switches platforms without your authorization.',
   extCheckNow: 'Check now',
   extDownloadZip: 'Download',
   extDisconnectedLabel: 'Disconnected',
@@ -1016,9 +1073,20 @@ const EN: Translations = {
   permCountdownNote:
     'Without clicking Confirm, this action is automatically cancelled after 30 seconds.',
   permRunNow: 'Run command now',
+  permAllowBtn: 'Allow',
+  permAllowReadSession: 'Allow read-only this session',
+  permFolderLabel: 'Folder',
+  permReasonLabel: 'Reason',
+  permSourceLabel: 'Source',
+  permSizeLabel: 'Size',
+  permSignatureLabel: 'Digital signature',
+  permAlwaysConfirmNote:
+    'Delete, install, download, registry, and admin commands always ask for confirmation.',
+  devModelLabel: 'Dev model',
+  devReadOnlyActive: 'Read-only allowed this session',
   permAllowAlways: 'Always allow',
   permAllowOnce: 'Allow once',
-  permDeny: 'Deny permission',
+  permDeny: 'Deny',
   providerFree: 'Free',
   tabChatMode: 'Chat',
   tabDevMode: 'Dev',
@@ -1125,6 +1193,18 @@ const EN: Translations = {
   devUnknownPackagesNotice: (pkgs) => `Additional packages outside the trusted list: ${pkgs}. Confirm to install.`,
   devPreviewScreenshotsTab: 'Screenshots',
   devReviewScreenshotsLabel: 'Visual review (Desktop & Mobile)',
+  devTemplateLabel: 'Starter base',
+  devUndoButton: 'Undo',
+  devUndoSuccess: 'Last change undone.',
+  devStageQuestions: 'Questions',
+  devStagePlan: 'Plan',
+  devStageCode: 'Code',
+  devStageCompile: (a, m) => `Build (${a}/${m})`,
+  devStageTest: 'Button & link test',
+  devStageReview: 'Visual review (Desktop & Mobile)',
+  devTestButtonsBtn: 'Test buttons & links',
+  devAuditOk: (b, l) => `${b} buttons and ${l} links tested with no errors`,
+  devAuditIssues: (n) => `${n} ${n === 1 ? 'issue found' : 'issues found'}`,
   convMenuAria: 'Conversation options',
   convPin: 'Pin',
   convUnpin: 'Unpin',
@@ -1259,9 +1339,13 @@ const ES: Translations = {
   recAria: 'Grabador de audio',
   fpDrag: 'Arrastra para mover el panel flotante',
   fpClose: 'Ocultar panel flotante',
+  fpCancel: 'Cancelar comando de voz',
   fpLiveActive: 'IA viendo tu pantalla en vivo',
   fpTranscribing: 'Transcribiendo...',
-  fpRecording: 'Grabando... pulsa para enviar',
+  fpRecording: 'Escuchando... pulsa para enviar',
+  fpListening: 'Escuchando',
+  fpThinking: 'Pensando',
+  fpSpeaking: 'Hablando',
   fpNoVision: 'Bloqueado: el modelo seleccionado no tiene visión',
   fpScreenOn: 'Pantalla en vivo ACTIVA (verde) — pulsa para detener',
   fpScreenOff: 'Activar visión de pantalla en vivo',
@@ -1322,9 +1406,9 @@ const ES: Translations = {
   permissionsEmpty: 'Aún no hay permisos permanentes guardados.',
   permissionsNote: 'No vuelve a preguntar hasta revocar',
   revoke: 'Revocar',
-  musicPlatformTitle: 'Plataforma de música preferida',
+  musicPlatformTitle: 'Plataforma de música predeterminada',
   musicPlatformDesc:
-    'Si Spotify Web no tiene sesión iniciada o falla, Vortex Code usa YouTube en la misma pestaña.',
+    'Por defecto Vortex siempre pregunta dónde reproducir (Spotify, YouTube, YouTube Music, Deezer o SoundCloud) y nunca cambia sin tu autorización.',
   extCheckNow: 'Verificar ahora',
   extDownloadZip: 'Descargar',
   extDisconnectedLabel: 'Desconectada',
@@ -1371,9 +1455,20 @@ const ES: Translations = {
   permCountdownNote:
     'Sin pulsar Confirmar, la acción se cancela automáticamente tras 30 segundos.',
   permRunNow: 'Ejecutar comando ahora',
+  permAllowBtn: 'Permitir',
+  permAllowReadSession: 'Permitir lectura en esta sesión',
+  permFolderLabel: 'Carpeta',
+  permReasonLabel: 'Motivo',
+  permSourceLabel: 'Origen',
+  permSizeLabel: 'Tamaño',
+  permSignatureLabel: 'Firma digital',
+  permAlwaysConfirmNote:
+    'Borrar, instalar, descargar, registro y admin siempre piden confirmación.',
+  devModelLabel: 'Modelo Dev',
+  devReadOnlyActive: 'Lectura permitida en sesión',
   permAllowAlways: 'Permitir siempre',
   permAllowOnce: 'Permitir solo ahora',
-  permDeny: 'Denegar permiso',
+  permDeny: 'Negar',
   providerFree: 'Gratis',
   tabChatMode: 'Chat',
   tabDevMode: 'Dev',
@@ -1480,6 +1575,18 @@ const ES: Translations = {
   devUnknownPackagesNotice: (pkgs) => `Paquetes adicionales fuera de la lista estándar: ${pkgs}. Confirma para instalar.`,
   devPreviewScreenshotsTab: 'Capturas',
   devReviewScreenshotsLabel: 'Revisión visual (Computadora y Celular)',
+  devTemplateLabel: 'Base inicial',
+  devUndoButton: 'Deshacer',
+  devUndoSuccess: 'Último cambio deshecho.',
+  devStageQuestions: 'Preguntas',
+  devStagePlan: 'Plan',
+  devStageCode: 'Código',
+  devStageCompile: (a, m) => `Compilación (${a}/${m})`,
+  devStageTest: 'Prueba de botones y enlaces',
+  devStageReview: 'Revisión visual (PC y móvil)',
+  devTestButtonsBtn: 'Probar botones y enlaces',
+  devAuditOk: (b, l) => `${b} botones y ${l} enlaces probados sin errores`,
+  devAuditIssues: (n) => `${n} ${n === 1 ? 'problema encontrado' : 'problemas encontrados'}`,
   convMenuAria: 'Opciones de conversación',
   convPin: 'Fijar',
   convUnpin: 'Desfijar',
@@ -1614,9 +1721,13 @@ const FR: Translations = {
   recAria: 'Enregistreur audio',
   fpDrag: 'Glisser pour déplacer le panneau',
   fpClose: 'Masquer le panneau flottant',
+  fpCancel: 'Annuler la commande vocale',
   fpLiveActive: 'IA voit votre écran en direct',
   fpTranscribing: 'Transcription...',
-  fpRecording: 'Enregistrement... cliquez pour envoyer',
+  fpRecording: 'Écoute... cliquez pour envoyer',
+  fpListening: 'Écoute',
+  fpThinking: 'Réflexion',
+  fpSpeaking: 'Parle',
   fpNoVision: 'Verrouillé : modèle sans vision',
   fpScreenOn: 'Écran en direct ACTIF (vert) — cliquez pour arrêter',
   fpScreenOff: 'Activer la vision d’écran en direct',
@@ -1677,9 +1788,9 @@ const FR: Translations = {
   permissionsEmpty: 'Aucune autorisation permanente enregistrée.',
   permissionsNote: 'Ne redemande plus jusqu’à révocation',
   revoke: 'Révoquer',
-  musicPlatformTitle: 'Plateforme musicale préférée',
+  musicPlatformTitle: 'Plateforme musicale par défaut',
   musicPlatformDesc:
-    'Si Spotify Web n’est pas connecté ou échoue, Vortex Code bascule automatiquement sur YouTube.',
+    'Par défaut Vortex demande toujours où lire (Spotify, YouTube, YouTube Music, Deezer ou SoundCloud) et ne change jamais sans votre accord.',
   extCheckNow: 'Vérifier',
   extDownloadZip: 'Télécharger',
   extDisconnectedLabel: 'Déconnectée',
@@ -1726,6 +1837,17 @@ const FR: Translations = {
   permCountdownNote:
     'Sans clic sur Confirmer, l’action est annulée automatiquement après 30 secondes.',
   permRunNow: 'Exécuter maintenant',
+  permAllowBtn: 'Autoriser',
+  permAllowReadSession: 'Autoriser la lecture pour cette session',
+  permFolderLabel: 'Dossier',
+  permReasonLabel: 'Motif',
+  permSourceLabel: 'Source',
+  permSizeLabel: 'Taille',
+  permSignatureLabel: 'Signature numérique',
+  permAlwaysConfirmNote:
+    'Supprimer, installer, télécharger, registre et admin demandent toujours confirmation.',
+  devModelLabel: 'Modèle Dev',
+  devReadOnlyActive: 'Lecture autorisée pour la session',
   permAllowAlways: 'Toujours autoriser',
   permAllowOnce: 'Autoriser une fois',
   permDeny: 'Refuser',
@@ -1835,6 +1957,18 @@ const FR: Translations = {
   devUnknownPackagesNotice: (pkgs) => `Paquets supplémentaires détectés : ${pkgs}. Confirmez pour installer.`,
   devPreviewScreenshotsTab: 'Captures',
   devReviewScreenshotsLabel: 'Revue visuelle (Ordinateur et Mobile)',
+  devTemplateLabel: 'Base de départ',
+  devUndoButton: 'Annuler',
+  devUndoSuccess: 'Dernière modification annulée.',
+  devStageQuestions: 'Questions',
+  devStagePlan: 'Plan',
+  devStageCode: 'Code',
+  devStageCompile: (a, m) => `Compilation (${a}/${m})`,
+  devStageTest: 'Test des boutons et liens',
+  devStageReview: 'Revue visuelle (PC et mobile)',
+  devTestButtonsBtn: 'Tester boutons et liens',
+  devAuditOk: (b, l) => `${b} boutons et ${l} liens testés sans erreur`,
+  devAuditIssues: (n) => `${n} ${n === 1 ? 'problème trouvé' : 'problèmes trouvés'}`,
   convMenuAria: 'Options de conversation',
   convPin: 'Épingler',
   convUnpin: 'Désépingler',
