@@ -242,7 +242,10 @@ function wantsLiveScreenView(text: string): boolean {
     /\b(liga|ligue|ligar|ativa|ative|ativar|abre|abra|abrir|compartilha|compartilhe|compartilhar)\b.*\b(camera|tela ao vivo|visao de tela|compartilhamento de tela)\b/i.test(
       clean
     ) ||
-    /\b(look at|see|watch|check|analyze|read|share|turn on)\b.*\b(my screen|the screen|on screen|screen camera)\b/i.test(
+    /\b(clica|clique|clicar|aperta|aperte|apertar|digita|digite|digitar|rola|role|rolar|envia|envie|enviar|manda|mande|mandar)\b.*\b(tela|botao|icone|mensagem|chat|campo|contato|essa pessoa|esse contato|nele|nela|ali|aqui|pagina)\b/i.test(
+      clean
+    ) ||
+    /\b(look at|see|watch|check|analyze|read|share|turn on|click|type|scroll)\b.*\b(my screen|the screen|on screen|screen camera|on the screen)\b/i.test(
       clean
     )
   );
@@ -1814,6 +1817,17 @@ function VortexWorkspace() {
     [syncBgCompletionState]
   );
 
+  const runActionAndRecordRef = useRef<
+    | ((
+        convId: string,
+        messageId: string,
+        action: VortexAction,
+        statusTag: 'allowed_once' | 'allowed_always',
+        options?: { announceVoice?: 'background'; screenStep?: number }
+      ) => Promise<unknown>)
+    | null
+  >(null);
+
   const sendActionFeedbackToAi = useCallback(
     async (
       convId: string,
@@ -1829,9 +1843,17 @@ function VortexWorkspace() {
         openedApp?: boolean;
         openedAppDetail?: string;
         uacDenied?: boolean;
+        imageBase64?: string;
+        imageMimeType?: string;
       },
       fallbackSummary: string,
-      retryOptions?: { allowRetryAction?: boolean; attempt?: number; announceVoice?: 'background' }
+      retryOptions?: {
+        allowRetryAction?: boolean;
+        allowFollowUpAction?: boolean;
+        followUpStep?: number;
+        attempt?: number;
+        announceVoice?: 'background';
+      }
     ) => {
       if (!user) return;
       const sessionAtStart = workspaceSessionRef.current;
@@ -1855,11 +1877,15 @@ function VortexWorkspace() {
         streaming: true,
         liveStatus: retryOptions?.allowRetryAction
           ? `Analisando falha (tentativa ${retryOptions.attempt || 1}/3)...`
-          : 'Reportando resultado para a IA...',
+          : retryOptions?.allowFollowUpAction
+            ? 'Analisando tela após ação...'
+            : 'Reportando resultado para a IA...',
         activityLog: [
           retryOptions?.allowRetryAction
             ? `Analisando falha (tentativa ${retryOptions.attempt || 1}/3)...`
-            : 'Reportando resultado para a IA...',
+            : retryOptions?.allowFollowUpAction
+              ? 'Analisando tela após ação...'
+              : 'Reportando resultado para a IA...',
         ],
       };
       if (!isStaleFeedback()) {
@@ -1894,6 +1920,7 @@ function VortexWorkspace() {
 
       let finalText = '';
       let retryAction: VortexAction | null = null;
+      let followUpScreenAction: VortexAction | null = null;
       try {
         const isDevFeedback = activeTabRef.current === 'dev';
         const fbProvider = isDevFeedback ? devModelSelection.provider : profile.activeProvider;
@@ -1920,7 +1947,14 @@ function VortexWorkspace() {
             devMode: isDevFeedback,
             isActionFeedback: true,
             allowRetryAction: Boolean(retryOptions?.allowRetryAction),
+            allowFollowUpAction: Boolean(retryOptions?.allowFollowUpAction),
             installRetryAttempt: retryOptions?.attempt || 0,
+            ...(feedbackData.imageBase64
+              ? {
+                  imageBase64: feedbackData.imageBase64,
+                  imageMimeType: feedbackData.imageMimeType || 'image/jpeg',
+                }
+              : {}),
             messages: [...recent, { role: 'user', content: reportText }],
           }),
         });
@@ -1958,8 +1992,13 @@ function VortexWorkspace() {
                   if (typeof payload.text === 'string' && payload.text.trim()) {
                     finalText = payload.text;
                   }
-                  if (retryOptions?.allowRetryAction && payload.action && typeof payload.action === 'object') {
-                    retryAction = payload.action as VortexAction;
+                  if (payload.action && typeof payload.action === 'object') {
+                    const actObj = payload.action as VortexAction;
+                    if (retryOptions?.allowRetryAction) {
+                      retryAction = actObj;
+                    } else if (retryOptions?.allowFollowUpAction && actObj.type === 'screen_control') {
+                      followUpScreenAction = actObj;
+                    }
                   }
                 }
               } catch {
@@ -1987,18 +2026,53 @@ function VortexWorkspace() {
             }
           : null;
 
+      const nextFollowUpStep = (retryOptions?.followUpStep || 1) + 1;
+      const validFollowUpScreen =
+        Boolean(retryOptions?.allowFollowUpAction) &&
+        followUpScreenAction &&
+        followUpScreenAction.type === 'screen_control' &&
+        nextFollowUpStep <= 5
+          ? followUpScreenAction
+          : null;
+
       const contentToSave = stripLiveStreamingTokens(finalText) || fallbackSummary;
       const savedMsg = await appendMessage(user.uid, convId, {
         role: 'assistant',
         content: contentToSave,
-        actionStatus: validRetryCmd ? 'pending' : 'none',
-        action: validRetryCmd,
+        actionStatus: validRetryCmd || validFollowUpScreen ? 'pending' : 'none',
+        action: validRetryCmd || validFollowUpScreen,
       });
       if (isStaleFeedback()) return;
       setMessages((prev) => prev.map((m) => (m.id === tempId ? savedMsg : m)));
 
       if (retryOptions?.announceVoice === 'background' && !bgVoiceCancelledRef.current) {
         await enqueueBgSpeech(contentToSave);
+      }
+
+      if (validFollowUpScreen && window.vortexDesktop?.isDesktop) {
+        const hasAlwaysScreen = permissionsRef.current.some(
+          (p) => p.actionKey === 'screen_control' && p.decision === 'always'
+        );
+        if (hasAlwaysScreen) {
+          await runActionAndRecordRef.current?.(
+            convId,
+            savedMsg.id,
+            validFollowUpScreen,
+            'allowed_always',
+            {
+              ...(retryOptions?.announceVoice ? { announceVoice: retryOptions.announceVoice } : {}),
+              screenStep: nextFollowUpStep,
+            }
+          );
+        } else {
+          setPendingPermission({
+            action: validFollowUpScreen,
+            convId,
+            messageId: savedMsg.id,
+            sourceMeta: { tainted: false, reasons: [] },
+          });
+        }
+        return;
       }
 
       // Any new retry install command ALWAYS asks for explicit new user confirmation
@@ -2282,7 +2356,7 @@ function VortexWorkspace() {
       messageId: string,
       action: VortexAction,
       statusTag: 'allowed_once' | 'allowed_always',
-      options?: { announceVoice?: 'background' }
+      options?: { announceVoice?: 'background'; screenStep?: number }
     ) => {
       if (!user) return;
       const isMusicAct =
@@ -2362,6 +2436,10 @@ function VortexWorkspace() {
           await enqueueBgSpeech(result.summary);
         }
       } else {
+        const postScreenB64 =
+          action.type === 'screen_control' && result.dataUrl
+            ? result.dataUrl.split(',')[1] || ''
+            : '';
         await sendActionFeedbackToAi(
           convId,
           {
@@ -2371,9 +2449,17 @@ function VortexWorkspace() {
             output: result.ok ? result.summary : '',
             error: result.ok ? '' : result.summary,
             durationMs: elapsedMs,
+            ...(postScreenB64
+              ? { imageBase64: postScreenB64, imageMimeType: 'image/jpeg' }
+              : {}),
           },
           result.summary,
-          options?.announceVoice ? { announceVoice: options.announceVoice } : undefined
+          {
+            ...(options?.announceVoice ? { announceVoice: options.announceVoice } : {}),
+            ...(action.type === 'screen_control' && result.ok && postScreenB64
+              ? { allowFollowUpAction: true, followUpStep: options?.screenStep || 1 }
+              : {}),
+          }
         );
       }
 
@@ -2384,6 +2470,7 @@ function VortexWorkspace() {
     },
     [enqueueBgSpeech, preferredMusicPlatform, recordRecentTrack, sendActionFeedbackToAi, showToast, user]
   );
+  runActionAndRecordRef.current = runActionAndRecord;
 
   const handlePermissionDecision = useCallback(
     async (decision: 'always' | 'once' | 'session_read' | 'deny', reason?: string) => {
@@ -4048,8 +4135,10 @@ function VortexWorkspace() {
         return {
           ok: true,
           liveScreenActive: true,
+          coordSpace: 'normalized_0_to_1000 (x=0 esquerda a 1000 direita, y=0 topo a 1000 baixo)',
           imageBase64: res.base64,
-          message: 'Câmera verde ligada e imagem atual da tela enviada. Descreva o que vê agora na tela.',
+          message:
+            'Câmera verde ligada e imagem atual da tela enviada. Você pode responder ou clicar/digitar com screen_click e screen_type usando coordenadas 0..1000.',
         };
       }
 
@@ -4062,6 +4151,76 @@ function VortexWorkspace() {
         return {
           ok: false,
           error: 'Esta ação funciona apenas no aplicativo desktop Windows (.exe).',
+        };
+      }
+
+      if (
+        (call.name === 'screen_click' ||
+          call.name === 'screen_type' ||
+          call.name === 'screen_key' ||
+          call.name === 'screen_scroll') &&
+        desktop.screenControl
+      ) {
+        if (!liveScreenRef.current && profile.activeModelHasVision) {
+          liveScreenRef.current = true;
+          setLiveScreenActive(true);
+        }
+        let params: {
+          op: 'click' | 'double_click' | 'right_click' | 'move' | 'type' | 'key' | 'hotkey' | 'scroll';
+          x?: number;
+          y?: number;
+          text?: string;
+          key?: string;
+          pressEnter?: boolean;
+          direction?: 'up' | 'down';
+          amount?: number;
+          target?: string;
+        };
+        if (call.name === 'screen_click') {
+          const btn = String(args.button || 'left').trim().toLowerCase();
+          params = {
+            op: btn === 'double' ? 'double_click' : btn === 'right' ? 'right_click' : 'click',
+            x: Number(args.x),
+            y: Number(args.y),
+            target: typeof args.target === 'string' ? args.target : undefined,
+          };
+        } else if (call.name === 'screen_type') {
+          params = {
+            op: 'type',
+            text: String(args.text || ''),
+            ...(typeof args.x === 'number' && Number.isFinite(args.x) ? { x: args.x } : {}),
+            ...(typeof args.y === 'number' && Number.isFinite(args.y) ? { y: args.y } : {}),
+            pressEnter: Boolean(args.pressEnter),
+            target: typeof args.target === 'string' ? args.target : undefined,
+          };
+        } else if (call.name === 'screen_key') {
+          params = {
+            op: 'key',
+            key: String(args.key || ''),
+            target: typeof args.target === 'string' ? args.target : undefined,
+          };
+        } else {
+          const dir = String(args.direction || 'down').trim().toLowerCase() === 'up' ? 'up' : 'down';
+          params = {
+            op: 'scroll',
+            direction: dir,
+            ...(typeof args.amount === 'number' && Number.isFinite(args.amount) ? { amount: args.amount } : {}),
+            ...(typeof args.x === 'number' && Number.isFinite(args.x) ? { x: args.x } : {}),
+            ...(typeof args.y === 'number' && Number.isFinite(args.y) ? { y: args.y } : {}),
+            target: typeof args.target === 'string' ? args.target : undefined,
+          };
+        }
+        setCallLiveStatus(params.target ? `Na tela: ${params.target}` : 'Interagindo com a tela...');
+        const res = await desktop.screenControl(params);
+        setCallLiveStatus('');
+        const updatedB64 = res.dataUrl ? res.dataUrl.split(',')[1] || '' : '';
+        if (!res.ok) {
+          return { ok: false, error: res.error || 'Não foi possível executar o clique/tecla na tela.' };
+        }
+        return {
+          ok: true,
+          message: res.summary || 'Feito na tela.',
+          ...(updatedB64 ? { imageBase64: updatedB64 } : {}),
         };
       }
 
@@ -4276,6 +4435,7 @@ function VortexWorkspace() {
       activateLiveScreenAutomatically,
       deactivateLiveScreenAutomatically,
       preferredMusicPlatform,
+      profile.activeModelHasVision,
       recordRecentTrack,
     ]
   );
@@ -5128,7 +5288,7 @@ function VortexWorkspace() {
                     if (uText || aText) void handleLiveTurnComplete(uText, aText);
                     void enqueueBgSpeech('Pronto, já foi feito, senhor.');
                   }
-                }, 5500);
+                }, 8500);
               }
             })
             .finally(() => {

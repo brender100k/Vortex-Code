@@ -14,6 +14,7 @@ import {
   Play,
   Clock,
   ShieldCheck,
+  MousePointerClick,
 } from 'lucide-react';
 import { ACTION_LABELS, type VortexAction } from '../types/vortex';
 import { getTranslations, type AppLanguage } from '../lib/i18n';
@@ -38,6 +39,7 @@ const ACTION_ICONS: Record<string, React.ReactNode> = {
   spotify_play: <Music2 className="h-5 w-5 text-[#E53935]" />,
   open_url: <Globe className="h-5 w-5 text-[#E53935]" />,
   browser_control: <Globe className="h-5 w-5 text-[#E53935]" />,
+  screen_control: <MousePointerClick className="h-5 w-5 text-[#E53935]" />,
 };
 
 export const PermissionModal: React.FC<PermissionModalProps> = ({ action, language = 'pt', onDecision }) => {
@@ -219,7 +221,23 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({ action, langua
             </div>
           )}
           <pre className="mt-2.5 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[#E4E7EC]">
-            {action.payload}
+            {(() => {
+              if (action.type !== 'screen_control') return action.payload;
+              try {
+                const sc = JSON.parse(action.payload) as Record<string, unknown>;
+                const parts = [
+                  `Operação: ${String(sc.op || 'click')}`,
+                  sc.target ? `Alvo: ${String(sc.target)}` : '',
+                  typeof sc.x === 'number' && typeof sc.y === 'number' ? `Posição (0-1000): x=${sc.x}, y=${sc.y}` : '',
+                  sc.text ? `Texto: "${String(sc.text)}"${sc.pressEnter ? ' (+ Enter)' : ''}` : '',
+                  sc.key ? `Tecla/atalho: ${String(sc.key)}` : '',
+                  sc.direction ? `Direção: ${sc.direction === 'up' ? 'para cima' : 'para baixo'}` : '',
+                ].filter(Boolean);
+                return parts.join('\n');
+              } catch {
+                return action.payload;
+              }
+            })()}
           </pre>
         </div>
 

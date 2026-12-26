@@ -72,6 +72,8 @@ Tipos do executor desktop:
 - "alarm_create": payload = JSON string {"title":"Acordar","time":"07:30","recurrence":"once","date":"2026-12-26"} (recurrence: "once", "daily" ou "weekdays"; date opcional). Cria alarme real no Agendador de Tarefas do Windows.
 - "alarm_list": payload = "list". Lista alarmes do Vortex Code no Agendador de Tarefas do Windows.
 - "alarm_delete": payload = título, horário (ex.: "07:30"), ID do alarme ou "all" para apagar alarmes do Agendador de Tarefas.
+- "screen_control": payload = objeto JSON para controlar mouse/teclado na tela usando coordenadas normalizadas 0 a 1000 a partir da imagem da tela (x=0 esquerda até 1000 direita, y=0 topo até 1000 baixo):
+  Exemplos: {"op":"click","x":520,"y":880,"target":"Botão Enviar"} | {"op":"double_click","x":300,"y":200,"target":"Ícone"} | {"op":"right_click","x":400,"y":300,"target":"Item"} | {"op":"type","x":500,"y":910,"text":"Oi tudo bem?","pressEnter":true,"target":"Caixa de mensagem"} | {"op":"key","key":"enter","target":"Confirmar"} | {"op":"scroll","direction":"down","amount":4,"x":500,"y":500,"target":"Feed"}
 - "shutdown": payload = "shutdown" (confirmação 30s).
 - "restart": payload = "restart" (confirmação 30s).
 Outros tipos: close_app, open_url, play_music, spotify_play, youtube_play, youtube_music_play, deezer_play, soundcloud_play, music_control, system_power ("sleep"), screenshot, browser_control.
@@ -321,6 +323,51 @@ function normalizeExecutorAction(parsed: Record<string, unknown>): ActionPayload
       description: parsed.description ? String(parsed.description).slice(0, 240) : undefined,
     };
   }
+  if (rawType === 'screen_control') {
+    let scObj: Record<string, unknown> | null = null;
+    if (parsed.payload && typeof parsed.payload === 'object') {
+      scObj = parsed.payload as Record<string, unknown>;
+    } else if (rawPayload && rawPayload.startsWith('{')) {
+      try {
+        scObj = JSON.parse(rawPayload) as Record<string, unknown>;
+      } catch {
+        scObj = null;
+      }
+    } else {
+      scObj = {
+        op: parsed.op || (parsed.text ? 'type' : parsed.key ? 'key' : 'click'),
+        x: parsed.x,
+        y: parsed.y,
+        text: parsed.text,
+        key: parsed.key,
+        pressEnter: parsed.pressEnter,
+        direction: parsed.direction,
+        amount: parsed.amount,
+        target: parsed.target || parsed.description || parsed.title,
+      };
+    }
+    if (!scObj || typeof scObj !== 'object') return null;
+    const validOps = new Set(['click', 'double_click', 'right_click', 'move', 'type', 'key', 'hotkey', 'scroll']);
+    const inferredOp = String(scObj.op || (scObj.text ? 'type' : scObj.key ? 'key' : 'click')).trim().toLowerCase();
+    const safeOp = validOps.has(inferredOp) ? inferredOp : 'click';
+    const normPayload: Record<string, unknown> = {
+      op: safeOp,
+      ...(typeof scObj.x === 'number' && Number.isFinite(scObj.x) ? { x: Math.max(0, Math.min(1000, Math.round(scObj.x))) } : {}),
+      ...(typeof scObj.y === 'number' && Number.isFinite(scObj.y) ? { y: Math.max(0, Math.min(1000, Math.round(scObj.y))) } : {}),
+      ...(typeof scObj.text === 'string' && scObj.text ? { text: scObj.text.slice(0, 2000) } : {}),
+      ...(typeof scObj.key === 'string' && scObj.key ? { key: scObj.key.trim().slice(0, 40) } : {}),
+      ...(typeof scObj.pressEnter === 'boolean' ? { pressEnter: scObj.pressEnter } : {}),
+      ...(scObj.direction === 'up' || scObj.direction === 'down' ? { direction: scObj.direction } : {}),
+      ...(typeof scObj.amount === 'number' && Number.isFinite(scObj.amount) ? { amount: Math.max(1, Math.min(15, Math.round(scObj.amount))) } : {}),
+      ...(typeof scObj.target === 'string' && scObj.target.trim() ? { target: scObj.target.trim().slice(0, 120) } : {}),
+    };
+    return {
+      type: 'screen_control',
+      title: String(parsed.title || normPayload.target || 'Interagir com a tela').slice(0, 140),
+      payload: JSON.stringify(normPayload),
+      description: parsed.description ? String(parsed.description).slice(0, 240) : String(normPayload.target || ''),
+    };
+  }
   return null;
 }
 
@@ -355,6 +402,7 @@ function extractVortexAction(rawText: string): { cleanText: string; action: Acti
     'alarm_create',
     'alarm_list',
     'alarm_delete',
+    'screen_control',
   ]);
 
   let working = String(rawText || '');
@@ -1567,6 +1615,7 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
     const voiceMode = Boolean(req.body?.voiceMode);
     const isActionFeedback = Boolean(req.body?.isActionFeedback);
     const allowRetryAction = Boolean(req.body?.allowRetryAction);
+    const allowFollowUpAction = Boolean(req.body?.allowFollowUpAction);
     const installRetryAttempt = Number(req.body?.installRetryAttempt || 0);
     const messages = (Array.isArray(req.body?.messages) ? req.body.messages : []) as Array<{
       role: 'user' | 'assistant';
@@ -1688,7 +1737,9 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
         : isActionFeedback
           ? allowRetryAction
             ? `${VORTEX_SYSTEM_INSTRUCTION}\n\nRETORNO DE FALHA NA INSTALAÇÃO (TENTATIVA ${Math.max(1, installRetryAttempt)} DE 3): Leia atentamente o erro de instalação informado acima. Se existir OUTRO método oficial diferente (outro ID exato no winget, --source msstore, --scope user, "requiresUac":true se faltou permissão de administrador, ou instalador oficial do fabricante), explique em 1-2 frases curtas o motivo real da falha e emita EXATAMENTE UM novo bloco <vortex_action> ("run_command") com a alternativa oficial e "installTarget" para o usuário confirmar antes de rodar. Se não houver alternativa oficial segura, apenas explique o erro sem emitir <vortex_action>. NUNCA desative antivírus ou firewall.`
-            : `${VORTEX_SYSTEM_INSTRUCTION}\n\nRETORNO DA AÇÃO: Resuma em 1-2 frases curtas no mesmo idioma do usuário o resultado factual informado acima (se instalou e abriu o programa, confirme; se falhou após 3 tentativas, explique o erro real). Não escreva "CONFIRMADO:" e NÃO emita <vortex_action>.`
+            : allowFollowUpAction
+              ? `${VORTEX_SYSTEM_INSTRUCTION}\n\nRETORNO VISUAL APÓS CLIQUE/DIGITAÇÃO NA TELA: Analise a nova imagem da tela atualizada. Se a tarefa pedida pelo senhor ainda precisar de mais um passo na tela (por exemplo, acabou de clicar em um contato e agora precisa digitar a mensagem e enviar), responda em 1 frase curta e emita EXATAMENTE UM próximo bloco <vortex_action> com "type":"screen_control". Se a tarefa já estiver totalmente concluída, apenas confirme em 1-2 frases curtas sem emitir <vortex_action>.`
+              : `${VORTEX_SYSTEM_INSTRUCTION}\n\nRETORNO DA AÇÃO: Resuma em 1-2 frases curtas no mesmo idioma do usuário o resultado factual informado acima (se instalou e abriu o programa, confirme; se falhou após 3 tentativas, explique o erro real). Não escreva "CONFIRMADO:" e NÃO emita <vortex_action>.`
           : VORTEX_SYSTEM_INSTRUCTION;
 
     const systemInstruction =
@@ -2180,7 +2231,9 @@ app.post('/api/ai/chat/stream', async (req: Request, res: Response) => {
           : isActionFeedback
             ? allowRetryAction && action?.type === 'run_command'
               ? action
-              : null
+              : allowFollowUpAction && action?.type === 'screen_control'
+                ? action
+                : null
             : action;
     sendEvent('done', {
       text: cleanText,
@@ -2581,7 +2634,7 @@ Regras essenciais da ligação:
 3. NUNCA inclua markdown, asteriscos, emojis, crases, barras, código ou tags XML na fala, e nunca leia nomes de símbolos ou pontuação em voz alta. Escreva números e nomes naturalmente.
 4. Se o usuário xingar, usar palavrões, gírias pesadas ou demonstrar irritação, mantenha total calma, educação e serenidade. Nunca dê sermão, nunca trave e nunca recuse ajudar — continue a conversa tranquilamente e resolva o pedido.
 5. REGRAS DE MÚSICA NA LIGAÇÃO: Se o usuário pedir música sem dizer a plataforma (e sem plataforma ativa/definida), PERGUNTE antes de chamar play_music: "Spotify, YouTube, YouTube Music, Deezer ou SoundCloud?" Nunca abra Spotify antes do YouTube e nunca troque de plataforma sem autorização do usuário. Diga qual música escolheu, aceite "outra" variando fora das últimas 20 tocadas, e só diga que está "tocando" se play_music confirmar que está tocando.
-6. VISÃO DE TELA AUTOMÁTICA: Se o usuário pedir para olhar, ver ou analisar a tela (ex.: "olha minha tela", "vê o que eu tô fazendo", "olha isso aqui"), CHAME IMEDIATAMENTE a ferramenta look_at_screen antes de responder para ligar a câmera e receber a imagem ao vivo, sem pedir para o usuário clicar no botão. Quando pedir para desligar a câmera, chame stop_screen_share.
+6. VISÃO E CONTROLE TOTAL DA TELA: Se o usuário pedir para olhar, ver ou analisar a tela (ex.: "olha minha tela", "vê o que eu tô fazendo", "olha isso aqui") ou pedir para clicar/digitar/enviar mensagem em algum app ou página sem a câmera estar ligada, CHAME IMEDIATAMENTE look_at_screen primeiro. Para clicar, digitar, apertar teclas ou rolar qualquer aplicativo ou site visível na tela, use screen_click, screen_type, screen_key ou screen_scroll com coordenadas normalizadas de 0 a 1000 (x=0 esquerda até 1000 direita, y=0 topo até 1000 baixo). Após cada ação, olhe a tela atualizada enviada e conclua os próximos passos até terminar o pedido do usuário. Quando pedir para desligar a câmera, chame stop_screen_share.
 7. Mantenha o contexto apenas desta conversa atual sem repetir apresentações.${musicBlock}
 ${desktopNote}`;
 }
@@ -2814,11 +2867,71 @@ function handleLiveWsConnection(ws: WebSocket) {
                   },
                   {
                     name: 'look_at_screen',
-                    description: 'Liga automaticamente a câmera verde de tela e captura a imagem atual da tela do usuário para análise imediata sem exigir clique manual.',
+                    description: 'Liga automaticamente a câmera verde de tela e captura a imagem atual da tela do usuário com sistema de coordenadas 0..1000 para leitura ou clique.',
                     behavior: Behavior.NON_BLOCKING,
                     parameters: {
                       type: Type.OBJECT,
                       properties: {},
+                    },
+                  },
+                  {
+                    name: 'screen_click',
+                    description: 'Clica na tela do usuário (clique esquerdo, duplo clique ou botão direito) nas coordenadas normalizadas x e y de 0 a 1000 (x=0 esquerda até 1000 direita; y=0 topo até 1000 baixo).',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        x: { type: Type.NUMBER, description: 'Posição horizontal de 0 (esquerda) a 1000 (direita).' },
+                        y: { type: Type.NUMBER, description: 'Posição vertical de 0 (topo) a 1000 (baixo).' },
+                        button: { type: Type.STRING, description: 'left (padrão), double ou right.' },
+                        target: { type: Type.STRING, description: 'Nome curto do botão/elemento clicado.' },
+                      },
+                      required: ['x', 'y'],
+                    },
+                  },
+                  {
+                    name: 'screen_type',
+                    description: 'Opcionalmente clica na caixa de texto em (x, y) de 0..1000, digita o texto completo com acentos e opcionalmente aperta Enter para enviar.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        text: { type: Type.STRING, description: 'Texto exato para digitar.' },
+                        x: { type: Type.NUMBER, description: 'Posição X (0..1000) do campo para clicar antes de digitar (opcional).' },
+                        y: { type: Type.NUMBER, description: 'Posição Y (0..1000) do campo para clicar antes de digitar (opcional).' },
+                        pressEnter: { type: Type.BOOLEAN, description: 'Se true, aperta Enter depois de digitar.' },
+                        target: { type: Type.STRING, description: 'Descrição curta do campo (ex.: Mensagem WhatsApp).' },
+                      },
+                      required: ['text'],
+                    },
+                  },
+                  {
+                    name: 'screen_key',
+                    description: 'Pressiona uma tecla ou atalho do teclado (ex.: enter, tab, escape, backspace, ctrl+a, ctrl+v, ctrl+l, alt+tab).',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        key: { type: Type.STRING, description: 'Nome da tecla ou atalho.' },
+                        target: { type: Type.STRING, description: 'Motivo curto.' },
+                      },
+                      required: ['key'],
+                    },
+                  },
+                  {
+                    name: 'screen_scroll',
+                    description: 'Rola a página ou janela visível para cima ou para baixo.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        direction: { type: Type.STRING, description: 'up ou down.' },
+                        amount: { type: Type.NUMBER, description: 'Quantidade de rolagem de 1 a 10 (padrão 4).' },
+                        x: { type: Type.NUMBER, description: 'Posição X (0..1000) onde rolar (opcional).' },
+                        y: { type: Type.NUMBER, description: 'Posição Y (0..1000) onde rolar (opcional).' },
+                        target: { type: Type.STRING, description: 'Área que está sendo rolada.' },
+                      },
+                      required: ['direction'],
                     },
                   },
                   {

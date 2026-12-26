@@ -15,6 +15,7 @@ import {
   Terminal,
   Trash2,
   X,
+  MousePointerClick,
 } from 'lucide-react';
 import type { ActionHistoryEntry, ActionHistoryStatus } from '../types/vortex';
 import { getTranslations, type AppLanguage } from '../lib/i18n';
@@ -90,6 +91,7 @@ function getActionIcon(type: ActionHistoryEntry['type']) {
   if (type === 'lock_screen') return <Lock className="h-4 w-4 text-[#DCE0E8]" />;
   if (type === 'shutdown') return <Power className="h-4 w-4 text-[#E53935]" />;
   if (type === 'restart') return <RotateCcw className="h-4 w-4 text-[#FDBA74]" />;
+  if (type === 'screen_control') return <MousePointerClick className="h-4 w-4 text-[#86EFAC]" />;
   return <Terminal className="h-4 w-4 text-[#E53935]" />;
 }
 
@@ -98,6 +100,7 @@ function getActionTypeLabel(type: ActionHistoryEntry['type']): string {
   if (type === 'lock_screen') return 'Bloquear tela';
   if (type === 'shutdown') return 'Desligar PC';
   if (type === 'restart') return 'Reiniciar PC';
+  if (type === 'screen_control') return 'Controle de tela';
   return 'PowerShell';
 }
 

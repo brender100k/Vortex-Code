@@ -46,7 +46,8 @@ export type ActionType =
   | 'browser_control'
   | 'alarm_create'
   | 'alarm_list'
-  | 'alarm_delete';
+  | 'alarm_delete'
+  | 'screen_control';
 
 export type MusicPlatform =
   | 'spotify'
@@ -171,7 +172,7 @@ export interface ActionSourceMeta {
 
 export interface ActionHistoryEntry {
   id: string;
-  type: DesktopExecutorActionType;
+  type: DesktopExecutorActionType | 'screen_control';
   title: string;
   payload: string;
   status: ActionHistoryStatus;
@@ -635,6 +636,7 @@ export const ACTION_LABELS: Record<string, string> = {
   alarm_create: 'Criar alarme no Agendador de Tarefas do Windows',
   alarm_list: 'Listar alarmes do Agendador de Tarefas do Windows',
   alarm_delete: 'Apagar alarme do Agendador de Tarefas do Windows',
+  screen_control: 'Clicar, rolar e digitar na tela do computador (mouse e teclado)',
 };
 
 export interface VortexDesktopBridge {
@@ -648,7 +650,34 @@ export interface VortexDesktopBridge {
     url: string,
     options?: { apiProviderId?: ApiKeyProviderId }
   ) => Promise<{ ok: boolean; error?: string }>;
-  captureScreen: () => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
+  captureScreen: () => Promise<{
+    ok: boolean;
+    dataUrl?: string;
+    displayWidth?: number;
+    displayHeight?: number;
+    error?: string;
+  }>;
+  screenControl?: (input: {
+    op: 'click' | 'double_click' | 'right_click' | 'move' | 'type' | 'key' | 'hotkey' | 'scroll';
+    x?: number;
+    y?: number;
+    coordSpace?: 'norm1000' | 'px';
+    text?: string;
+    key?: string;
+    pressEnter?: boolean;
+    direction?: 'up' | 'down';
+    amount?: number;
+    target?: string;
+  }) => Promise<{
+    ok: boolean;
+    summary?: string;
+    error?: string;
+    pixelX?: number;
+    pixelY?: number;
+    displayWidth?: number;
+    displayHeight?: number;
+    dataUrl?: string;
+  }>;
   sendBrowserCommand: (payload: Record<string, unknown>) => Promise<{
     ok: boolean;
     message?: string;

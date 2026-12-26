@@ -474,5 +474,52 @@ export async function executeVortexAction(
       : { ok: false, summary: cap.error || 'Falha ao capturar tela.' };
   }
 
+  if (action.type === 'screen_control') {
+    if (desktop?.isDesktop && desktop.screenControl) {
+      let params: {
+        op: 'click' | 'double_click' | 'right_click' | 'move' | 'type' | 'key' | 'hotkey' | 'scroll';
+        x?: number;
+        y?: number;
+        coordSpace?: 'norm1000' | 'px';
+        text?: string;
+        key?: string;
+        pressEnter?: boolean;
+        direction?: 'up' | 'down';
+        amount?: number;
+        target?: string;
+      } = { op: 'click' };
+      try {
+        const parsed = JSON.parse(String(action.payload || '{}')) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object') {
+          params = {
+            op: (String(parsed.op || 'click') as typeof params.op),
+            ...(typeof parsed.x === 'number' ? { x: parsed.x } : {}),
+            ...(typeof parsed.y === 'number' ? { y: parsed.y } : {}),
+            ...(typeof parsed.text === 'string' ? { text: parsed.text } : {}),
+            ...(typeof parsed.key === 'string' ? { key: parsed.key } : {}),
+            ...(typeof parsed.pressEnter === 'boolean' ? { pressEnter: parsed.pressEnter } : {}),
+            ...(parsed.direction === 'up' || parsed.direction === 'down' ? { direction: parsed.direction } : {}),
+            ...(typeof parsed.amount === 'number' ? { amount: parsed.amount } : {}),
+            ...(typeof parsed.target === 'string' ? { target: parsed.target } : {}),
+          };
+        }
+      } catch {
+        // ignore invalid payload json
+      }
+      const res = await desktop.screenControl(params);
+      return {
+        ok: res.ok,
+        summary: res.ok
+          ? res.summary || `Ação na tela executada (${action.title}).`
+          : res.error || 'Não consegui clicar ou digitar nessa posição da tela.',
+        dataUrl: res.dataUrl,
+      };
+    }
+    return {
+      ok: false,
+      summary: 'Clicar e digitar na tela funciona apenas no aplicativo desktop Vortex Code para Windows (.exe), senhor.',
+    };
+  }
+
   return { ok: false, summary: 'Tipo de ação desconhecido.' };
 }
