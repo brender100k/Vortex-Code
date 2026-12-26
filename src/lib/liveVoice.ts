@@ -219,9 +219,20 @@ export class LivePcmPlayer {
       return 0;
     }
     this.analyser.getByteFrequencyData(this.freqBuffer);
+    // Focus on 200Hz..3600Hz speech band at 24kHz sample rate (Nyquist = 12kHz)
+    const startBin = Math.max(1, Math.floor((this.freqBuffer.length * 200) / 12000));
+    const endBin = Math.min(this.freqBuffer.length - 1, Math.ceil((this.freqBuffer.length * 3600) / 12000));
     let sum = 0;
-    for (let i = 0; i < this.freqBuffer.length; i++) sum += this.freqBuffer[i];
-    return Math.min(1, sum / this.freqBuffer.length / 110);
+    let peak = 0;
+    const count = Math.max(1, endBin - startBin + 1);
+    for (let i = startBin; i <= endBin; i++) {
+      const v = this.freqBuffer[i];
+      sum += v;
+      if (v > peak) peak = v;
+    }
+    const avgNorm = sum / count / 115;
+    const peakNorm = peak / 210;
+    return Math.min(1, avgNorm * 0.65 + peakNorm * 0.45);
   }
 
   public hasActiveAudio(): boolean {

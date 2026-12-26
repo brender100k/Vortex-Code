@@ -2783,6 +2783,30 @@ function handleLiveWsConnection(ws: WebSocket) {
                       required: ['query'],
                     },
                   },
+                  {
+                    name: 'open_url',
+                    description: 'Abre imediatamente uma URL HTTPS segura no navegador padrão.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        url: { type: Type.STRING, description: 'URL completa iniciando com https://' },
+                      },
+                      required: ['url'],
+                    },
+                  },
+                  {
+                    name: 'close_app',
+                    description: 'Fecha um aplicativo específico no Windows.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        appName: { type: Type.STRING, description: 'Nome do aplicativo para fechar.' },
+                      },
+                      required: ['appName'],
+                    },
+                  },
                 ],
               },
             ],

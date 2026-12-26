@@ -60,6 +60,7 @@ let floatingState = {
   sphereColor: '#E53935',
   continuousListening: false,
   micActive: false,
+  micMuted: false,
   reconnecting: false,
   warning: '',
 };
@@ -2441,6 +2442,30 @@ function handleLiveWsConnection(ws) {
                       required: ['query'],
                     },
                   },
+                  {
+                    name: 'open_url',
+                    description: 'Abre imediatamente uma URL HTTPS segura no navegador padrão.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        url: { type: Type.STRING, description: 'URL completa iniciando com https://' },
+                      },
+                      required: ['url'],
+                    },
+                  },
+                  {
+                    name: 'close_app',
+                    description: 'Fecha um aplicativo específico no Windows.',
+                    behavior: Behavior.NON_BLOCKING,
+                    parameters: {
+                      type: Type.OBJECT,
+                      properties: {
+                        appName: { type: Type.STRING, description: 'Nome do aplicativo para fechar.' },
+                      },
+                      required: ['appName'],
+                    },
+                  },
                 ],
               },
             ],
@@ -3107,6 +3132,13 @@ function createFloatingWindow() {
         color: #FFFFFF;
         box-shadow: 0 0 14px rgba(14, 165, 233, 0.55);
       }
+      .btn.muted {
+        background: #2A1619;
+        color: #F87171;
+        border: 1px solid rgba(248, 113, 113, 0.48);
+        cursor: not-allowed;
+      }
+      .btn.muted:hover { background: #2A1619; }
       .btn.reconnecting, .btn.error {
         background: #78350F;
         color: #FDE68A;
@@ -3136,6 +3168,7 @@ function createFloatingWindow() {
       }
       .mic-dot.on { display: block; }
       .mic-dot.warn { background: #F59E0B; display: block; }
+      .mic-dot.muted { background: #EF4444; display: block; }
       .voice-meta {
         display: none;
         flex-direction: column;
@@ -3192,7 +3225,7 @@ function createFloatingWindow() {
         </svg>
       </div>
       <button id="sphereBtn" class="sphere-btn" title="Vortex (Ctrl+Alt+V para falar/parar)">
-        <canvas id="sphere" width="40" height="40"></canvas>
+        <canvas id="sphere" width="56" height="56"></canvas>
       </button>
       <button id="mic" class="btn" title="Falar em segundo plano (Ctrl+Alt+V)">
         <svg id="micIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -3233,6 +3266,7 @@ function createFloatingWindow() {
       const CAM_SVG = '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>';
       const LOCK_SVG = '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>';
       const MIC_SVG = '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>';
+      const MIC_OFF_SVG = '<line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/>';
       const SEND_SVG = '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>';
 
       let currentState = {
@@ -3244,6 +3278,7 @@ function createFloatingWindow() {
         sphereColor: '#E53935',
         continuousListening: false,
         micActive: false,
+        micMuted: false,
         reconnecting: false,
         warning: '',
       };
@@ -3323,35 +3358,35 @@ function createFloatingWindow() {
         wS += ((st === 'speaking' ? 1 : 0) - wS) * blend;
 
         const rawE = Math.max(0, Math.min(1, Number(currentState.audioLevel) || 0));
-        const eRate = rawE > smoothE ? 24 : 9.5;
+        const eRate = rawE > smoothE ? 28 : 10;
         smoothE += (rawE - smoothE) * (1 - Math.exp(-eRate * dt));
         const transient = Math.max(0, rawE - prevE);
         prevE += (rawE - prevE) * (1 - Math.exp(-16 * dt));
-        sylPulse = Math.max(sylPulse * Math.exp(-10 * dt), Math.min(1, transient * 2.5 + smoothE * 0.8));
+        sylPulse = Math.max(sylPulse * Math.exp(-9 * dt), Math.min(1, transient * 2.8 + smoothE * 0.95));
 
-        yaw += dt * (0.14 + wL * 0.14 + wT * 1.18 + wS * (0.65 + smoothE * 0.9));
-        time += dt * (1 + wT * 0.85 + wS * 1.15);
-        waveTime += dt * (1.2 + wT * 2.6);
+        yaw += dt * (0.16 + wL * 0.18 + wT * 1.32 + wS * (0.85 + smoothE * 1.15));
+        time += dt * (1 + wT * 0.95 + wS * 1.3);
+        waveTime += dt * (1.2 + wT * 2.9);
 
         const breath = Math.sin(time * 1.45) + 0.35 * Math.sin(time * 2.9);
-        const idleScale = 1 + (1 - Math.min(1, wL + wT + wS)) * 0.05 * breath;
-        const pBlend = 1 - Math.exp(-5.5 * dt);
-        pitch += (0.16 + wL * 0.34 + wT * 0.14 * Math.sin(time * 1.1) + wS * 0.12 * Math.sin(time * 2.4) - pitch) * pBlend;
-        roll += (wL * -0.22 + wT * 0.16 * Math.cos(time * 0.9) - roll) * pBlend;
-        leanX += (wL * -0.05 - leanX) * pBlend;
-        leanY += (wL * 0.06 - wS * sylPulse * 0.025 - leanY) * pBlend;
+        const idleScale = 1 + (1 - Math.min(1, wL + wT + wS)) * 0.055 * breath;
+        const pBlend = 1 - Math.exp(-5.8 * dt);
+        pitch += (0.16 + wL * 0.34 + wT * 0.16 * Math.sin(time * 1.1) + wS * 0.16 * Math.sin(time * 2.6) - pitch) * pBlend;
+        roll += (wL * -0.22 + wT * 0.18 * Math.cos(time * 0.9) - roll) * pBlend;
+        leanX += (wL * -0.055 - leanX) * pBlend;
+        leanY += (wL * 0.06 - wS * sylPulse * 0.045 - leanY) * pBlend;
 
         const w = canvas.width;
         const h = canvas.height;
         const cx = w * (0.5 + leanX);
         const cy = h * (0.5 + leanY);
-        const baseR = Math.min(w, h) * 0.35 * idleScale * (1 + wS * (smoothE * 0.08 + sylPulse * 0.09) + wL * smoothE * 0.035);
+        const baseR = Math.min(w, h) * 0.32 * idleScale * (1 + wS * (smoothE * 0.19 + sylPulse * 0.22) + wL * smoothE * 0.08);
 
         ctx.clearRect(0, 0, w, h);
         ctx.globalCompositeOperation = 'source-over';
-        const auraR = baseR * 1.4;
+        const auraR = baseR * 1.46;
         const auraG = ctx.createRadialGradient(cx, cy, baseR * 0.15, cx, cy, auraR);
-        auraG.addColorStop(0, rgbaStr(mainC, 0.25 + smoothE * 0.24));
+        auraG.addColorStop(0, rgbaStr(mainC, 0.26 + smoothE * 0.32 + wS * sylPulse * 0.2));
         auraG.addColorStop(1, rgbaStr(deepC, 0));
         ctx.fillStyle = auraG;
         ctx.beginPath();
@@ -3359,10 +3394,10 @@ function createFloatingWindow() {
         ctx.fill();
 
         ctx.globalCompositeOperation = 'lighter';
-        const coreR = baseR * (0.28 + smoothE * 0.14 + wS * sylPulse * 0.16) * 1.85;
+        const coreR = baseR * (0.28 + smoothE * 0.2 + wS * sylPulse * 0.24) * 1.9;
         const coreG = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
-        coreG.addColorStop(0, rgbaStr(hotC, 0.65 + wS * sylPulse * 0.2));
-        coreG.addColorStop(0.4, rgbaStr(brightC, 0.5));
+        coreG.addColorStop(0, rgbaStr(hotC, 0.68 + wS * sylPulse * 0.28));
+        coreG.addColorStop(0.4, rgbaStr(brightC, 0.54 + wS * 0.18));
         coreG.addColorStop(1, rgbaStr(deepC, 0));
         ctx.fillStyle = coreG;
         ctx.beginPath();
@@ -3373,16 +3408,16 @@ function createFloatingWindow() {
         const cosX = Math.cos(pitch), sinX = Math.sin(pitch);
         const cosZ = Math.cos(roll), sinZ = Math.sin(roll);
         const persp = baseR * 3.1;
-        const liq = 0.04 + wL * (0.04 + smoothE * 0.08) + wT * 0.12 + wS * (0.09 + sylPulse * 0.17);
-        const twistAmp = 0.14 + wT * 0.65 + wS * (0.38 + smoothE * 0.6);
+        const liq = 0.045 + wL * (0.05 + smoothE * 0.1) + wT * 0.14 + wS * (0.14 + sylPulse * 0.24);
+        const twistAmp = 0.16 + wT * 0.72 + wS * (0.48 + smoothE * 0.75);
 
         for (let i = 0; i < MINI_PARTS.length; i++) {
           const p = MINI_PARTS[i];
           const disp = (
             Math.sin(p.phi * 2.2 + time * 1.45 + p.seed) * 0.35 +
             wT * Math.sin(p.phi * 5.0 - waveTime * 3.4 + p.theta * 2.0) * 0.95 +
-            wS * (Math.sin(p.phi * 6.5 - time * 4.2 + p.seed) * 0.45 + sylPulse * 0.85) +
-            wL * Math.cos(p.theta * 3.0 + time * 2.1 + p.phi) * (0.35 + smoothE * 0.6)
+            wS * (Math.sin(p.phi * 6.5 - time * 4.6 + p.seed) * 0.5 + sylPulse * 0.95) +
+            wL * Math.cos(p.theta * 3.0 + time * 2.1 + p.phi) * (0.35 + smoothE * 0.65)
           ) * liq;
           const lr = p.layer === 2 ? 0.46 : p.layer === 1 ? 0.78 : 1.0;
           const r = baseR * (lr + disp);
@@ -3400,10 +3435,23 @@ function createFloatingWindow() {
           const sx = cx + x3 * r * sc;
           const sy = cy + y3 * r * sc;
           const dn = Math.max(0, Math.min(1, (z2 + 1) * 0.5));
-          const al = (0.22 + dn * 0.72) * (0.75 + smoothE * 0.3 + wS * sylPulse * 0.2);
-          const ds = p.size * (0.7 + dn * 0.9) * (1 + smoothE * 0.2 + wS * sylPulse * 0.16);
+          const al = (0.24 + dn * 0.74) * (0.76 + smoothE * 0.32 + wS * sylPulse * 0.25);
+          const ds = p.size * 1.15 * (0.72 + dn * 0.92) * (1 + smoothE * 0.26 + wS * sylPulse * 0.24);
           ctx.fillStyle = p.layer === 2 && dn > 0.45 ? rgbaStr(hotC, al) : dn > 0.7 ? rgbaStr(brightC, al) : dn > 0.36 ? rgbaStr(mainC, al) : rgbaStr(deepC, al * 0.85);
           ctx.fillRect(sx - ds * 0.5, sy - ds * 0.5, ds, ds);
+        }
+
+        if (wS > 0.15 || wT > 0.15) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(roll + yaw * 0.55);
+          ctx.scale(1, 0.36 + Math.sin(time * 1.2) * 0.08);
+          ctx.beginPath();
+          ctx.arc(0, 0, baseR * (1.16 + wS * sylPulse * 0.18), 0, Math.PI * 2);
+          ctx.strokeStyle = rgbaStr(brightC, Math.min(0.6, wT * 0.32 + wS * (0.24 + sylPulse * 0.36)));
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.restore();
         }
 
         ctx.globalCompositeOperation = 'source-over';
@@ -3415,11 +3463,14 @@ function createFloatingWindow() {
         currentState = { ...currentState, ...(st || {}) };
         const status = currentState.status || 'idle';
         const hasWarning = Boolean(currentState.warning || currentState.reconnecting);
-        const micOn = Boolean(currentState.micActive || status === 'listening' || currentState.continuousListening);
+        const isMutedLocked = Boolean(currentState.micMuted || status === 'thinking' || status === 'speaking');
+        const micOn = Boolean(!isMutedLocked && (currentState.micActive || status === 'listening' || currentState.continuousListening));
 
-        micBtn.classList.remove('listening', 'thinking', 'speaking', 'continuous', 'reconnecting', 'error');
+        micBtn.classList.remove('listening', 'thinking', 'speaking', 'muted', 'continuous', 'reconnecting', 'error');
         micDot.className = 'mic-dot';
-        if (currentState.reconnecting) {
+        if (isMutedLocked) {
+          micDot.classList.add('muted');
+        } else if (currentState.reconnecting) {
           micDot.classList.add('warn');
         } else if (micOn) {
           micDot.classList.add('on');
@@ -3427,25 +3478,18 @@ function createFloatingWindow() {
 
         if (status === 'listening') {
           micBtn.classList.add('listening');
-          micBtn.title = 'Clique ou Ctrl+Alt+V para encerrar e enviar';
+          micBtn.title = 'Ouvindo — fale ou clique para enviar (Ctrl+Alt+V)';
           micIcon.innerHTML = SEND_SVG;
           statusLabel.textContent = currentState.note || 'Ouvindo';
           voiceMeta.classList.add('active');
           closeBtn.title = 'Cancelar comando de voz';
-        } else if (status === 'thinking') {
-          micBtn.classList.add('thinking');
-          micBtn.title = 'Processando...';
-          micIcon.innerHTML = MIC_SVG;
-          statusLabel.textContent = currentState.note || 'Pensando';
+        } else if (isMutedLocked) {
+          micBtn.classList.add('muted');
+          micBtn.title = 'Microfone mutado até o Vortex terminar';
+          micIcon.innerHTML = MIC_OFF_SVG;
+          statusLabel.textContent = currentState.note || (status === 'speaking' ? 'Falando · Mic mutado' : 'Mic mutado');
           voiceMeta.classList.add('active');
           closeBtn.title = 'Cancelar resposta';
-        } else if (status === 'speaking') {
-          micBtn.classList.add('speaking');
-          micBtn.title = 'Falando — clique para falar novamente';
-          micIcon.innerHTML = MIC_SVG;
-          statusLabel.textContent = currentState.note || 'Falando';
-          voiceMeta.classList.add('active');
-          closeBtn.title = 'Cancelar fala';
         } else if (status === 'reconnecting' || currentState.reconnecting) {
           micBtn.classList.add('reconnecting');
           micBtn.title = currentState.warning || 'Reconectando...';
@@ -6009,6 +6053,7 @@ ipcMain.on('vortex:floating-state', (_evt, nextState) => {
         : floatingState.sphereColor || '#E53935',
     continuousListening: Boolean(nextState?.continuousListening),
     micActive: Boolean(nextState?.micActive),
+    micMuted: Boolean(nextState?.micMuted),
     reconnecting: Boolean(nextState?.reconnecting),
     warning: typeof nextState?.warning === 'string' ? nextState.warning.slice(0, 64) : '',
   };

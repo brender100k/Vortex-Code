@@ -133,7 +133,14 @@ export async function startAudioRecording(options?: {
 
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
   } catch {
     options?.onError?.('Permissão de microfone negada no Windows ou no app.');
     return null;

@@ -728,6 +728,7 @@ export interface VortexDesktopBridge {
     sphereColor?: string;
     continuousListening?: boolean;
     micActive?: boolean;
+    micMuted?: boolean;
     reconnecting?: boolean;
     warning?: string;
   }) => void;

@@ -232,8 +232,10 @@ export const VortexCallSphere: React.FC<VortexCallSphereProps> = ({
       const height = isMini ? canvas.height : canvas.clientHeight || 340;
       const cx = width * (0.5 + leanX);
       const cy = height * (0.5 + leanY);
-      const pulseExpansion = wSpeak * (smoothEnergy * 0.08 + syllablePulse * 0.085) + wListen * smoothEnergy * 0.035;
-      const baseRadius = Math.min(width, height) * (isMini ? 0.35 : 0.31) * idleScale * (1 + pulseExpansion);
+      const pulseExpansion =
+        wSpeak * (smoothEnergy * (isMini ? 0.18 : 0.09) + syllablePulse * (isMini ? 0.22 : 0.105)) +
+        wListen * smoothEnergy * (isMini ? 0.08 : 0.04);
+      const baseRadius = Math.min(width, height) * (isMini ? 0.33 : 0.31) * idleScale * (1 + pulseExpansion);
 
       ctx.clearRect(0, 0, width, height);
 
